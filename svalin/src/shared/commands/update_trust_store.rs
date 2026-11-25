@@ -179,7 +179,7 @@ impl CommandHandler for UpdateTrustStoreHandler {
                 .write_object(&TrustStoreUpdate::Transaction(Arc::new(block)))
                 .await?;
         }
-        while let Ok(block) = receiver.try_recv() {
+        while let Ok((_, block)) = receiver.try_recv() {
             session
                 .write_object(&TrustStoreUpdate::Transaction(block))
                 .await?;
@@ -201,7 +201,7 @@ impl CommandHandler for UpdateTrustStoreHandler {
                 },
                 block = receiver.recv() => {
                     match block {
-                        Ok(block) => {
+                        Ok((_, block)) => {
                             session.write_object(&TrustStoreUpdate::Transaction(block)).await?;
                         }
                         Err(err) => {

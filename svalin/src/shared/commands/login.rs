@@ -5,9 +5,9 @@ use crate::store::server_store::{SessionStore, UserStore};
 use anyhow::{Context, Result, anyhow};
 use async_trait::async_trait;
 use aucpace::{AuCPaceClient, AuCPaceServer, ClientMessage, ServerMessage};
+use aucpace::{SysRng, rand_core::UnwrapErr};
 use secrecy::{ExposeSecret, SecretSlice};
 use serde::{Deserialize, Serialize};
-use svalin_pki::argon2::password_hash::rand_core::OsRng;
 use svalin_pki::secure_chain::ChainDigest;
 use svalin_pki::trust_store::{self, TrustStore};
 use svalin_pki::{
@@ -19,7 +19,7 @@ use svalin_pki::{
 };
 use svalin_pki::{ArgonParams, EncryptedObject, EncryptionKey};
 use svalin_pki::{
-    argon2::password_hash::ParamsString, curve25519_dalek::ristretto::RistrettoPoint,
+    argon2::password_hash::phc::ParamsString, curve25519_dalek::ristretto::RistrettoPoint,
 };
 use svalin_rpc::{
     rpc::{
@@ -191,7 +191,7 @@ impl TakeableCommandHandler for LoginHandler {
                         strong_username.username,
                         strong_username.blinded,
                         user_store.as_ref(),
-                        svalin_pki::argon2::password_hash::rand_core::OsRng,
+                        UnwrapErr(SysRng),
                     )
                     .map_err(|err| anyhow!(err))
             })
@@ -502,7 +502,7 @@ impl TakeableCommandDispatcher for Login {
             // tracing::trace!("session recreated");
 
             // ===== SSID Establishment =====
-            let mut client = AuCPaceClient::<Sha512, Argon2, _, NONCE_LENGTH>::new(OsRng);
+            let mut client = AuCPaceClient::<Sha512, Argon2, _, NONCE_LENGTH>::new(UnwrapErr(SysRng));
 
             // tracing::trace!("sending client nonce");
 
@@ -537,7 +537,7 @@ impl TakeableCommandDispatcher for Login {
                 let (client, strong_username) = client.start_augmentation_strong(
                     &username_clone,
                     password_clone.expose_secret(),
-                    &mut OsRng,
+                    &mut UnwrapErr(SysRng),
                 );
 
                 username_send
@@ -561,7 +561,6 @@ impl TakeableCommandDispatcher for Login {
                     .generate_cpace_alloc(
                         client_info.x_pub,
                         client_info.blinded_salt,
-                        hasher.params().clone(),
                         hasher,
                     )
                     .map_err(LoginDispatcherError::AucPaceError)
@@ -595,7 +594,7 @@ impl TakeableCommandDispatcher for Login {
 
             // tracing::trace!("sending client public key");
 
-            let (client, client_key) = client.generate_public_key(key_material, &mut OsRng);
+            let (client, client_key) = client.generate_public_key(key_material, &mut UnwrapErr(SysRng));
 
             session
                 .write_object(
@@ -751,9 +750,9 @@ pub struct StrongClientInfo {
     pub hash_params: ParamsString,
 }
 
-impl TryFrom<ServerMessage<'_, NONCE_LENGTH>> for StrongClientInfo {
+impl TryFrom<ServerMessage<'_, NONCE_LENGTH, ParamsString>> for StrongClientInfo {
     type Error = MessageTransformError;
-    fn try_from(value: ServerMessage<'_, NONCE_LENGTH>) -> std::result::Result<Self, Self::Error> {
+    fn try_from(value: ServerMessage<'_, NONCE_LENGTH, ParamsString>) -> std::result::Result<Self, Self::Error> {
         match value {
             ServerMessage::StrongAugmentationInfo {
                 group,

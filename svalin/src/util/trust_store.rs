@@ -7,7 +7,7 @@ use std::{
 use anyhow::Context;
 use svalin_pki::{
     secure_chain::UncheckedBlock,
-    trust_store::{self, TrustStore},
+    trust_store::{self, TrustStore, writer::TrustStoreWriter},
 };
 use svalin_rpc::rpc::connection::Connection;
 use tokio::sync::oneshot;
@@ -52,7 +52,8 @@ pub async fn read_trust_store(
     let exported: trust_store::Exported =
         serde_json::from_slice(&exported).context("failed to deserialize trust store")?;
 
-    let mut trust_store = TrustStore::import(exported).context("failed to import trust store")?;
+    let mut trust_store =
+        TrustStoreWriter::import(exported).context("failed to import trust store")?;
     let transactions = store
         .load_all_after(trust_store.sequence())
         .await

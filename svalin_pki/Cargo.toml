@@ -5,7 +5,7 @@ edition = "2024"
 
 [dependencies]
 anyhow.workspace = true
-argon2 = { workspace = true, features = ["simple", "std"] }
+argon2 = { workspace = true, features = ["password-hash", "getrandom", "kdf"] }
 rmp-serde.workspace = true
 rand.workspace = true
 rcgen = { workspace = true, features = ["x509-parser", "zeroize"] }

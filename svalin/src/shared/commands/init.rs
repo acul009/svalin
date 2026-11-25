@@ -2,9 +2,9 @@ use std::sync::Arc;
 
 use anyhow::{Result, anyhow};
 use aucpace::{AuCPaceClient, ClientMessage};
+use aucpace::{SysRng, rand_core::UnwrapErr};
 use secrecy::{ExposeSecret, SecretSlice};
 use serde::{Deserialize, Serialize};
-use svalin_pki::argon2::password_hash::rand_core::OsRng;
 use svalin_pki::mls::provider::{ExportedMlsStore, SvalinStorage};
 use svalin_pki::secure_chain::ChainDigest;
 use svalin_pki::{
@@ -14,7 +14,7 @@ use svalin_pki::{
 };
 use svalin_pki::{ArgonParams, EncryptedObject, UseAsRootError, trust_store};
 use svalin_pki::{
-    argon2::password_hash::ParamsString,
+    argon2::password_hash::phc::ParamsString,
     curve25519_dalek::{RistrettoPoint, Scalar},
 };
 use svalin_rpc::transport::aucpace_transport::NONCE_LENGTH;
@@ -237,15 +237,16 @@ impl CommandDispatcher for Init {
 
         // create aucpace login info
 
-        let mut pace_client = AuCPaceClient::<Sha512, Argon2, OsRng, NONCE_LENGTH>::new(OsRng);
+        let mut pace_client = AuCPaceClient::<Sha512, Argon2, _, NONCE_LENGTH>::new(UnwrapErr(SysRng));
 
         let hasher = ArgonCost::strong().get_argon_hasher();
+        let params = ParamsString::try_from(hasher.params()).map_err(anyhow::Error::from)?;
 
         let (_username, secret_exponent, params, verifier) = match pace_client
             .register_alloc_strong(
                 &self.username,
                 self.password.expose_secret(),
-                hasher.params().clone(),
+                params,
                 hasher,
             )
             .map_err(InitError::AucPaceError)?

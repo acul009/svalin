@@ -4,35 +4,36 @@ pub mod persistent;
 pub mod warnings;
 
 pub enum Update {
-    TrustStore(svalin_pki::secure_chain::CheckedBlock<svalin_pki::trust_store::Transaction>),
-    TrustStoreReady,
+    TrustStore(UncheckedBlock<svalin_pki::trust_store::Transaction>),
+    TrustStoreReady(ChainDigest),
     Persistent(persistent::Update),
     ConnectionState(ConnectionState),
 }
 
 use anyhow::{Context, Result};
 use secrecy::SecretSlice;
+use svalin_pki::secure_chain::{ChainDigest, UncheckedBlock};
 use svalin_pki::trust_store::TrustStore;
+use svalin_pki::trust_store::reader::TrustStoreReader;
+use svalin_pki::trust_store::writer::TrustStoreWriter;
 use svalin_pki::{Credential, TrustStoreVerifier, Verifier};
 use svalin_rpc::rpc::client::RpcClient;
 use svalin_rpc::rpc::connection::Connection;
 use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
-use tokio_util::task::TaskTracker;
 
 use crate::client::Profile;
 use crate::shared::commands::get_user_credentials::GetUserCredential;
-use crate::store::client_store::{self, ClientStore};
-use crate::store::trust_store_transaction_store::TrustStoreTransactionStore;
+use crate::shared::commands::trust_store_update::UpdateTrustStore;
+use crate::store::client_store::ClientStore;
 use crate::util::location::{Location, LocationError};
-use crate::util::trust_store::{read_trust_store, update_trust_store};
-use crate::verifier;
+use crate::util::trust_store::read_trust_store;
 
 pub struct ProfileState {
     connection_info: ConnectionInfo,
     connection_state: ConnectionState,
     client_store: ClientStore,
-    trust_store: Arc<RwLock<TrustStore>>,
+    trust_store: TrustStoreWriter,
     persistent: persistent::State,
     warnings: warnings::State,
 }
@@ -46,7 +47,7 @@ impl ProfileState {
         self.connection_state = ConnectionState::Connecting(cancel.clone());
 
         let connection_info = self.connection_info.clone();
-        let trust_store = self.trust_store.clone();
+        let trust_store = self.trust_store.reader();
         let client_store = self.client_store.clone();
         tokio::spawn(async move {
             let result = connect_internal_1(
@@ -71,10 +72,14 @@ impl ProfileState {
     pub fn update(&mut self, update: Update) -> Result<()> {
         match update {
             Update::TrustStore(block) => {
-                let mut trust_store = self.trust_store.write().unwrap();
-                trust_store.apply(block);
+                let block = match self.trust_store.check(block) {
+                    Ok(block) => block,
+                    Err(e) => anyhow::bail!("Trust store update failed: {}", e),
+                };
+
+                self.trust_store.apply(block);
                 let devices = self.persistent.update_from_trust_store(
-                    &trust_store,
+                    self.trust_store.as_reader(),
                     self.connection_info
                         .device_credential
                         .certificate()
@@ -93,6 +98,9 @@ impl ProfileState {
             Update::ConnectionState(state) => {
                 self.connection_state = state;
             }
+            Update::TrustStoreReady(_digest) => {
+                todo!()
+            }
         }
         Ok(())
     }
@@ -102,7 +110,7 @@ async fn connect_internal_1(
     send: mpsc::Sender<Update>,
     connection_info: ConnectionInfo,
     cancel: CancellationToken,
-    trust_store: Arc<RwLock<TrustStore>>,
+    trust_store: TrustStoreReader,
     client_store: ClientStore,
 ) -> Result<()> {
     let connection_info = connection_info;
@@ -124,6 +132,14 @@ async fn connect_internal_1(
         .await?;
     let user_credential = user_credential.credential.decrypt(&key)?;
 
+    rpc.upstream_connection()
+        .dispatch(UpdateTrustStore::new(
+            trust_store,
+            client_store.transaction_store().clone(),
+            send,
+            cancel,
+        ))
+        .await?;
     todo!();
     Ok(())
 }

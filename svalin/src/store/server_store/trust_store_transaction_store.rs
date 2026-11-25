@@ -16,7 +16,7 @@ use tokio::sync::broadcast;
 pub struct TrustStoreTransactionStore {
     pool: sqlx::SqlitePool,
     current_sequence: AtomicU64,
-    broadcast: broadcast::Sender<Arc<UncheckedBlock<trust_store::Transaction>>>,
+    broadcast: broadcast::Sender<(u64, Arc<UncheckedBlock<trust_store::Transaction>>)>,
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -72,7 +72,7 @@ impl TrustStoreTransactionStore {
         self.current_sequence
             .store(transaction.sequence(), Ordering::Relaxed);
         self.broadcast
-            .send(Arc::new(transaction.to_unchecked()))
+            .send((transaction.sequence(), Arc::new(transaction.to_unchecked())))
             .map_err(|_| TransactionStoreError::BroadcastError)?;
         Ok(())
     }
@@ -83,29 +83,31 @@ impl TrustStoreTransactionStore {
     ) -> Result<
         (
             Vec<UncheckedBlock<trust_store::Transaction>>,
-            broadcast::Receiver<Arc<UncheckedBlock<trust_store::Transaction>>>,
+            broadcast::Receiver<(u64, Arc<UncheckedBlock<trust_store::Transaction>>)>,
         ),
         LoadTransactionError,
     > {
         let mut receiver = self.broadcast.subscribe();
         let transactions = sqlx::query!(
-            "SELECT data FROM trust_store_transactions WHERE sequence > ? ORDER BY sequence ASC",
+            "SELECT sequence, data FROM trust_store_transactions WHERE sequence > ? ORDER BY sequence ASC",
             after as i64
         )
         .fetch_all(&self.pool)
         .await?;
 
+        let mut last = after;
         let mut transactions = transactions
             .into_iter()
             .map(|record| {
                 let block: UncheckedBlock<trust_store::Transaction> =
                     rmp_serde::from_slice(&record.data)?;
+                last = record.sequence as u64;
                 Ok(block)
             })
             .collect::<Result<Vec<_>, rmp_serde::decode::Error>>()?;
 
-        while let Ok(block) = receiver.try_recv() {
-            if block.sequence() > transactions.last().map(|b| b.sequence()).unwrap_or(after) {
+        while let Ok((sequence, block)) = receiver.try_recv() {
+            if sequence > last {
                 transactions.push(block.deref().clone());
                 break;
             }

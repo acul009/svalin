@@ -1,4 +1,4 @@
-use argon2::password_hash::ParamsString;
+use argon2::password_hash::phc::ParamsString;
 use core::fmt;
 use serde::de::{Error, Visitor};
 use serde::{Deserializer, Serializer};

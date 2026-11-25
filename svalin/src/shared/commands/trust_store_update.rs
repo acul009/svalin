@@ -6,16 +6,13 @@ use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
 use svalin_pki::{
     secure_chain::{ChainDigest, UncheckedBlock},
-    trust_store::{self, TrustStore},
+    trust_store::{self, TrustStore, reader::TrustStoreReader},
 };
 use svalin_rpc::rpc::{
     command::{dispatcher::CommandDispatcher, handler::CommandHandler},
     session::Session,
 };
-use tokio::{
-    select,
-    sync::{mpsc, oneshot},
-};
+use tokio::{select, sync::mpsc};
 use tokio_util::sync::CancellationToken;
 
 #[derive(Serialize, Deserialize)]
@@ -26,8 +23,6 @@ pub enum TrustStoreUpdate {
 }
 
 pub struct UpdateTrustStore {
-    trust_store: Arc<RwLock<TrustStore>>,
-    store: Arc<TrustStoreTransactionStore>,
     sequence: u64,
     updates: mpsc::Sender<crate::profile::Update>,
     cancel: CancellationToken,
@@ -35,16 +30,11 @@ pub struct UpdateTrustStore {
 
 impl UpdateTrustStore {
     pub fn new(
-        trust_store: Arc<RwLock<TrustStore>>,
-        store: Arc<TrustStoreTransactionStore>,
-        ready: oneshot::Sender<()>,
+        sequence: u64,
         updates: mpsc::Sender<crate::profile::Update>,
         cancel: CancellationToken,
     ) -> Self {
-        let sequence = trust_store.read().unwrap().sequence();
         Self {
-            trust_store,
-            store,
             sequence,
             updates,
             cancel,
@@ -183,7 +173,7 @@ impl CommandHandler for UpdateTrustStoreHandler {
                 .write_object(&TrustStoreUpdate::Transaction(Arc::new(block)))
                 .await?;
         }
-        while let Ok(block) = receiver.try_recv() {
+        while let Ok((_, block)) = receiver.try_recv() {
             session
                 .write_object(&TrustStoreUpdate::Transaction(block))
                 .await?;
@@ -205,7 +195,7 @@ impl CommandHandler for UpdateTrustStoreHandler {
                 },
                 block = receiver.recv() => {
                     match block {
-                        Ok(block) => {
+                        Ok((_sequence, block)) => {
                             session.write_object(&TrustStoreUpdate::Transaction(block)).await?;
                         }
                         Err(err) => {

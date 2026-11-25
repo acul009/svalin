@@ -31,6 +31,14 @@ pub struct SignedObject<T> {
     phantom: PhantomData<T>,
 }
 
+impl<T> PartialEq for SignedObject<T> {
+    fn eq(&self, other: &Self) -> bool {
+        self.payload == other.payload
+            && self.signature == other.signature
+            && self.signer_spki_hash == other.signer_spki_hash
+    }
+}
+
 impl<T> SignedObject<T>
 where
     T: Serialize,
@@ -101,7 +109,7 @@ where
 }
 
 // This explicitly shouldn't be serializable
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct VerifiedObject<T> {
     signed_object: SignedObject<T>,
     object: T,

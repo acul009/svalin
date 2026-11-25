@@ -305,6 +305,18 @@ pub enum ImportError<Inner> {
 pub type CheckedBlock<T> = VerifiedObject<BlockData<T>>;
 
 impl<T: Serialize> CheckedBlock<T> {
+    pub fn sequence(&self) -> u64 {
+        self.sequence
+    }
+
+    pub fn as_unchecked(&self) -> &UncheckedBlock<T> {
+        self.pack()
+    }
+
+    pub fn to_unchecked(self) -> UncheckedBlock<T> {
+        self.pack_owned()
+    }
+
     fn digest(&self) -> BlockDigest {
         self.pack().digest()
     }

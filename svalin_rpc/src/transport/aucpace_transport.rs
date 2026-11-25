@@ -1,18 +1,18 @@
 use aucpace::{AuCPaceClient, AuCPaceServer, ClientMessage, ServerMessage};
+use aucpace::{
+    SysRng,
+    rand_core::{Rng, UnwrapErr},
+};
 use secrecy::SecretBox;
 use serde::{Deserialize, Serialize, de};
-use sha2::digest::generic_array::GenericArray;
 use std::pin::Pin;
 use svalin_pki::{
     ArgonCost, EncryptionKey, ParamsStringParseError, Sha512,
     argon2::{
         Argon2,
-        password_hash::{
-            self, ParamsString, SaltString,
-            rand_core::{OsRng, RngCore},
-        },
+        password_hash::phc::{ParamsString, Salt, SaltString},
     },
-    curve25519_dalek::{digest::typenum, ristretto::RistrettoPoint},
+    curve25519_dalek::ristretto::RistrettoPoint,
     serde_paramsstring, serde_saltstring,
 };
 use tokio::io::{AsyncRead, AsyncWrite};
@@ -101,7 +101,7 @@ where
         let mut session = Session::new(Box::new(transport), Peer::Anonymous);
 
         // ===== SSID Establishment =====
-        let mut client = AuCPaceClient::<Sha512, Argon2, _, NONCE_LENGTH>::new(OsRng);
+        let mut client = AuCPaceClient::<Sha512, Argon2, _, NONCE_LENGTH>::new(UnwrapErr(SysRng));
 
         let (client, client_nonce) = client.begin();
         session
@@ -118,12 +118,7 @@ where
         let hasher = ArgonCost::try_from(client_info.hash_params)?.get_argon_hasher();
         let client = tokio::task::spawn_blocking(move || {
             let (client, _username_message) = client.start_augmentation(USERNAME, &password);
-            client.generate_cpace_alloc(
-                client_info.x_pub,
-                &client_info.salt,
-                hasher.params().clone(),
-                hasher,
-            )
+            client.generate_cpace_alloc(client_info.x_pub, client_info.salt.to_salt(), hasher)
         })
         .await??;
 
@@ -133,7 +128,7 @@ where
         let server_nonce: Nonce = session.read_object().await?;
         let combined = server_nonce.combine(client_nonce);
 
-        let (client, client_key) = client.generate_public_key(combined, &mut OsRng);
+        let (client, client_key) = client.generate_public_key(combined, &mut UnwrapErr(SysRng));
         let client_key = PublicKey::try_from(client_key)?;
         session.write_object(&client_key).await?;
         let server_key: PublicKey = session.read_object().await?;
@@ -166,12 +161,15 @@ where
         let mut session = Session::new(Box::new(transport), Peer::Anonymous);
 
         // ===== Pseudo-Registration =====
-        let mut pake_client: AuCPaceClient<Sha512, Argon2, OsRng, NONCE_LENGTH> =
-            AuCPaceClient::new(OsRng);
+        let mut pake_client: AuCPaceClient<Sha512, Argon2, aucpace::UnwrapSysRng, NONCE_LENGTH> =
+            AuCPaceClient::new(UnwrapErr(SysRng));
 
         let hasher = ArgonCost::basic().get_argon_hasher();
         let (salt, params, verifier) = match tokio::task::spawn_blocking(move || {
-            pake_client.register_alloc(USERNAME, password, hasher.params().clone(), hasher)
+            let params = ParamsString::try_from(hasher.params())?;
+            pake_client
+                .register_alloc(USERNAME, password, params, hasher)
+                .map_err(AucPaceServerError::from)
         })
         .await??
         {
@@ -188,7 +186,7 @@ where
         // ===== SSID Establishment =====
         tracing::trace!("Starting SSID establishment");
         let mut pake_server: AuCPaceServer<_, _, NONCE_LENGTH> =
-            aucpace::Server::new(password_hash::rand_core::OsRng);
+            aucpace::Server::new(UnwrapErr(SysRng));
 
         let (pake_server, server_nonce) = pake_server.begin();
         session
@@ -202,7 +200,7 @@ where
         let pake_server = pake_server.agree_ssid(client_nonce.to_array());
 
         let (pake_server, client_info) = tokio::task::spawn_blocking(move || {
-            pake_server.generate_client_info(USERNAME, &db, password_hash::rand_core::OsRng)
+            pake_server.generate_client_info(USERNAME, &db, UnwrapErr(SysRng))
         })
         .await?;
 
@@ -268,11 +266,11 @@ where
 const USERNAME: &[u8] = b"aucpace";
 
 struct PseudoDatabase {
-    data: (RistrettoPoint, SaltString, ParamsString),
+    data: (RistrettoPoint, aucpace::Salt, ParamsString),
 }
 
 impl PseudoDatabase {
-    pub fn new(verifier: RistrettoPoint, salt: SaltString, params: ParamsString) -> Self {
+    pub fn new(verifier: RistrettoPoint, salt: aucpace::Salt, params: ParamsString) -> Self {
         Self {
             data: (verifier, salt, params),
         }
@@ -281,25 +279,26 @@ impl PseudoDatabase {
 
 impl aucpace::Database for PseudoDatabase {
     type PasswordVerifier = RistrettoPoint;
+    type Params = ParamsString;
+
+    fn default_params(&self) -> Self::Params {
+        self.data.2.clone()
+    }
 
     fn lookup_verifier(
         &self,
         _username: &[u8],
-    ) -> Option<(
-        Self::PasswordVerifier,
-        password_hash::SaltString,
-        password_hash::ParamsString,
-    )> {
+    ) -> Option<(Self::PasswordVerifier, aucpace::Salt, Self::Params)> {
         Some(self.data.clone())
     }
 
     fn store_verifier(
         &mut self,
         _username: &[u8],
-        _salt: password_hash::SaltString,
+        _salt: aucpace::Salt,
         _uad: Option<&[u8]>,
         _verifier: Self::PasswordVerifier,
-        _params: password_hash::ParamsString,
+        _params: Self::Params,
     ) {
         unimplemented!()
     }
@@ -309,6 +308,8 @@ impl aucpace::Database for PseudoDatabase {
 pub enum MessageTransformError {
     #[error("wrong input variant")]
     WrongInputVariant,
+    #[error("invalid salt: {0}")]
+    InvalidSalt(#[from] svalin_pki::argon2::password_hash::phc::Error),
 }
 
 pub const NONCE_LENGTH: usize = 16;
@@ -340,7 +341,7 @@ impl TryFrom<ClientMessage<'_, NONCE_LENGTH>> for Nonce {
 impl Nonce {
     pub fn generate() -> Self {
         let mut nonce = [0u8; NONCE_LENGTH];
-        password_hash::rand_core::OsRng.fill_bytes(&mut nonce);
+        UnwrapErr(SysRng).fill_bytes(&mut nonce);
         Nonce(nonce)
     }
 
@@ -398,9 +399,11 @@ pub struct ClientInfo {
     pub hash_params: ParamsString,
 }
 
-impl TryFrom<ServerMessage<'_, NONCE_LENGTH>> for ClientInfo {
+impl TryFrom<ServerMessage<'_, NONCE_LENGTH, ParamsString>> for ClientInfo {
     type Error = MessageTransformError;
-    fn try_from(value: ServerMessage<'_, NONCE_LENGTH>) -> std::result::Result<Self, Self::Error> {
+    fn try_from(
+        value: ServerMessage<'_, NONCE_LENGTH, ParamsString>,
+    ) -> std::result::Result<Self, Self::Error> {
         match value {
             ServerMessage::AugmentationInfo {
                 group,
@@ -410,7 +413,7 @@ impl TryFrom<ServerMessage<'_, NONCE_LENGTH>> for ClientInfo {
             } => Ok(ClientInfo {
                 group: group.to_string(),
                 x_pub,
-                salt,
+                salt: Salt::new(&salt)?.to_salt_string(),
                 hash_params: pbkdf_params,
             }),
             _ => Err(MessageTransformError::WrongInputVariant),
@@ -483,7 +486,7 @@ impl<'de> de::Visitor<'de> for AuthenticatorVisitor {
     }
 }
 
-pub fn key_to_array(key: GenericArray<u8, typenum::U64>) -> SecretBox<[u8; 32]> {
+pub fn key_to_array(key: sha2::digest::Output<Sha512>) -> SecretBox<[u8; 32]> {
     SecretBox::new(Box::new([
         key[0], key[1], key[2], key[3], key[4], key[5], key[6], key[7], key[8], key[9], key[10],
         key[11], key[12], key[13], key[14], key[15], key[16], key[17], key[18], key[19], key[20],
@@ -523,5 +526,30 @@ impl<T: SessionTransport> AsyncWrite for AucPaceTransport<T> {
         cx: &mut std::task::Context<'_>,
     ) -> std::task::Poll<Result<(), std::io::Error>> {
         Pin::new(&mut self.tls_transport).poll_shutdown(cx)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::Duration;
+
+    #[tokio::test]
+    async fn rejects_wrong_password() {
+        let (client_stream, server_stream) = tokio::io::duplex(4096);
+        let (client, server) = tokio::time::timeout(Duration::from_secs(15), async {
+            tokio::join!(
+                AucPaceTransport::client(client_stream, b"wrong password".to_vec()),
+                AucPaceTransport::server(server_stream, b"correct password".to_vec()),
+            )
+        })
+        .await
+        .expect("authentication must finish without changing the message order");
+
+        assert!(matches!(client, Err(AucPaceClientError::WrongPassword)));
+        assert!(matches!(
+            server,
+            Err(AucPaceServerError::AuthenticationFailed(_))
+        ));
     }
 }

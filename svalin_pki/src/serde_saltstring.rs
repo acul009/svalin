@@ -1,4 +1,4 @@
-use argon2::password_hash::SaltString;
+use argon2::password_hash::phc::SaltString;
 use core::fmt;
 use serde::de::{Error, Visitor};
 use serde::{Deserializer, Serializer};
@@ -7,7 +7,7 @@ pub fn serialize<S>(data: &SaltString, serializer: S) -> Result<S::Ok, S::Error>
 where
     S: Serializer,
 {
-    serializer.serialize_str(data.as_str())
+    serializer.serialize_str(data.as_ref())
 }
 
 struct SaltStringVisitor {}

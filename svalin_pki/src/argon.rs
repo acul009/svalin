@@ -1,5 +1,5 @@
 use anyhow::Result;
-use argon2::{Argon2, Params, password_hash::ParamsString};
+use argon2::{Argon2, Params, password_hash::phc::ParamsString};
 use rand::RngExt;
 use secrecy::{ExposeSecret, SecretBox, SecretSlice};
 use serde::{Deserialize, Serialize};

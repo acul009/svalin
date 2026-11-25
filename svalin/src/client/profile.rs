@@ -103,7 +103,7 @@ impl Client {
 
         while let Some(entry) = folders.next_entry().await? {
             if entry.file_type().await?.is_dir() {
-                let key = entry.file_name().to_string_lossy().into_owned();
+                let key = entry.file_name().to_string_lossy().to_string();
                 if let Some(profile) = Self::get_profile(&key).await? {
                     profiles.insert(
                         key,

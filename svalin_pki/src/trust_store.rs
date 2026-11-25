@@ -1,3 +1,6 @@
+pub mod writer;
+pub mod reader;
+
 use std::{
     collections::{BTreeMap, HashMap, HashSet},
     fmt::{self, Debug},

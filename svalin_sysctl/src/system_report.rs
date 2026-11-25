@@ -95,11 +95,14 @@ impl SystemReporter {
     pub async fn create(&mut self) -> anyhow::Result<SystemReport> {
         let system = self.system.take();
         let (system, report) = tokio::task::spawn_blocking(move || {
-            let mut system = system.unwrap_or_default();
+            let mut system = match system {
+                Some(system) => system,
+                None => sysinfo::System::new()?,
+            };
             let report = Self::collect(&mut system);
-            (system, report)
+            Ok::<_, sysinfo::Error>((system, report))
         })
-        .await?;
+        .await??;
         self.system = Some(system);
         let mut report = report?;
         report.extensions.proxmox_ve =
@@ -153,11 +156,11 @@ impl SystemReporter {
             brand: cpu.vendor_id().trim().to_string(),
             model: cpu.brand().trim().to_string(),
             arch: sysinfo::System::cpu_arch(),
-            cores: sysinfo::System::physical_core_count(),
+            cores: sysinfo::System::physical_core_count().ok(),
             threads: sys.cpus().len(),
         };
 
-        let mut disks = sysinfo::Disks::new_with_refreshed_list()
+        let mut disks = sysinfo::Disks::new_with_refreshed_list()?
             .iter()
             .map(|disk| Disk {
                 name: disk.name().to_string_lossy().to_string(),
@@ -176,9 +179,9 @@ impl SystemReporter {
 
         Ok(SystemReport {
             os_family: os,
-            os: sysinfo::System::long_os_version(),
-            kernel_version: sysinfo::System::kernel_long_version(),
-            hostname: sysinfo::System::host_name(),
+            os: sysinfo::System::long_os_version().ok(),
+            kernel_version: sysinfo::System::kernel_long_version()?,
+            hostname: sysinfo::System::host_name().ok(),
             generated_at,
             cpu,
             total_memory: sys.total_memory(),

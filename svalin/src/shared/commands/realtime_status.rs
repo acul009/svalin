@@ -41,7 +41,7 @@ impl CommandHandler for RealtimeStatusHandler {
         // tracing::trace!("realtime status requested");
         let mut reporter = RealtimeReporter::new();
         loop {
-            let status = reporter.get().await;
+            let status = reporter.get().await?;
             // tracing::trace!("sending realtime status");
             // tracing::trace!("cpu: {:?}", status.cpu);
 

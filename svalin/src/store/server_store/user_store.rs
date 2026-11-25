@@ -4,7 +4,7 @@ use anyhow::{Result, anyhow};
 use aucpace::StrongDatabase;
 use serde::{Deserialize, Serialize};
 use sqlx::SqlitePool;
-use svalin_pki::argon2::password_hash::ParamsString;
+use svalin_pki::{ArgonCost, argon2::password_hash::phc::ParamsString};
 use svalin_pki::curve25519_dalek::{self, RistrettoPoint, Scalar};
 use svalin_pki::mls::provider::ExportedMlsStore;
 use svalin_pki::secure_chain::ChainDigest;
@@ -210,10 +210,19 @@ impl StrongDatabase for UserStore {
 
     type Exponent = curve25519_dalek::Scalar;
 
+    type Params = ParamsString;
+
+    fn default_params(&self) -> Self::Params {
+        ArgonCost::strong()
+            .get_params()
+            .try_into()
+            .expect("strong Argon2 parameters fit in a PHC parameter string")
+    }
+
     fn lookup_verifier_strong(
         &self,
         username: &[u8],
-    ) -> Option<(Self::PasswordVerifier, Self::Exponent, ParamsString)> {
+    ) -> Option<(Self::PasswordVerifier, Self::Exponent, Self::Params)> {
         let user = tokio::runtime::Handle::current()
             .block_on(self.get_user_by_username(username))
             .map_err(|err| tracing::error!("{}", err))
@@ -228,7 +237,7 @@ impl StrongDatabase for UserStore {
         _uad: Option<&[u8]>,
         _verifier: Self::PasswordVerifier,
         _secret_exponent: Self::Exponent,
-        _params: ParamsString,
+        _params: Self::Params,
     ) {
         unimplemented!();
     }

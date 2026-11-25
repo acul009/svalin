@@ -85,17 +85,19 @@ impl RealtimeReporter {
     }
 
     /// Lazily initializes the system. Cancelling collection resets sampling history.
-    pub async fn get(&mut self) -> RealtimeStatus {
+    pub async fn get(&mut self) -> anyhow::Result<RealtimeStatus> {
         let system = self.system.take();
         let (system, status) = tokio::task::spawn_blocking(move || {
-            let mut system = system.unwrap_or_default();
+            let mut system = match system {
+                Some(system) => system,
+                None => System::new()?,
+            };
             let status = Self::collect(&mut system);
-            (system, status)
+            Ok::<_, sysinfo::Error>((system, status))
         })
-        .await
-        .expect("realtime status collection task panicked");
+        .await??;
         self.system = Some(system);
-        status
+        Ok(status)
     }
 
     fn collect(sys: &mut System) -> RealtimeStatus {
@@ -119,7 +121,7 @@ impl RealtimeReporter {
             .cpus()
             .iter()
             .map(|cpu| CoreStatus {
-                load: cpu.cpu_usage(),
+                load: cpu.usage(),
                 frequency: cpu.frequency(),
             })
             .collect();
@@ -178,11 +180,11 @@ mod tests {
 
     #[tokio::test]
     async fn live_processes_refresh_and_round_trip() {
-        if !sysinfo::IS_SUPPORTED_SYSTEM {
+        if matches!(System::new(), Err(sysinfo::Error::Unsupported)) {
             return;
         }
         let mut reporter = RealtimeReporter::new();
-        let first = reporter.get().await;
+        let first = reporter.get().await.unwrap();
         let first_process = first
             .processes
             .iter()
@@ -192,7 +194,7 @@ mod tests {
         assert!(first_process.memory > 0);
 
         tokio::time::sleep(sysinfo::MINIMUM_CPU_UPDATE_INTERVAL).await;
-        let status = reporter.get().await;
+        let status = reporter.get().await.unwrap();
         let process = status
             .processes
             .iter()
@@ -232,7 +234,7 @@ mod tests {
             .unwrap();
         let mut reporter = RealtimeReporter::new();
         assert!(reporter.system.is_none());
-        runtime.block_on(reporter.get());
+        runtime.block_on(reporter.get()).unwrap();
         assert!(reporter.system.is_some());
 
         // Keep the only blocking worker occupied so the refresh cannot finish
@@ -256,7 +258,7 @@ mod tests {
         release.send(()).unwrap();
         runtime.block_on(blocker).unwrap();
 
-        runtime.block_on(reporter.get());
+        runtime.block_on(reporter.get()).unwrap();
         assert!(reporter.system.is_some());
     }
 }

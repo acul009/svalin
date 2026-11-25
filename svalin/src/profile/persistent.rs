@@ -1,9 +1,8 @@
-
 use std::collections::{HashMap, HashSet};
 
-use svalin_pki::SpkiHash;
 use svalin_pki::mls::SvalinGroupId;
 use svalin_pki::trust_store::TrustStore;
+use svalin_pki::{SpkiHash, trust_store::reader::TrustStoreReader};
 
 use crate::client::state::persistent::{MetaInfo, Report};
 
@@ -41,8 +40,9 @@ impl State {
         match update {
             Update::GroupBroken(group, error) => {
                 let device = match &group {
-                    SvalinGroupId::DeviceGroup(device)
-                    | SvalinGroupId::DeviceMetaGroup(device) => device.clone(),
+                    SvalinGroupId::DeviceGroup(device) | SvalinGroupId::DeviceMetaGroup(device) => {
+                        device.clone()
+                    }
                 };
                 self.device_group_broken.insert(group, error);
                 device
@@ -50,8 +50,9 @@ impl State {
             Update::GroupRestored(group) => {
                 self.device_group_broken.remove(&group);
                 match group {
-                    SvalinGroupId::DeviceGroup(device)
-                    | SvalinGroupId::DeviceMetaGroup(device) => device,
+                    SvalinGroupId::DeviceGroup(device) | SvalinGroupId::DeviceMetaGroup(device) => {
+                        device
+                    }
                 }
             }
         }
@@ -59,7 +60,7 @@ impl State {
 
     pub fn update_from_trust_store(
         &mut self,
-        trust_store: &TrustStore,
+        trust_store: &TrustStoreReader,
         user: &SpkiHash,
     ) -> Vec<SpkiHash> {
         let child_devices: HashSet<SpkiHash> = trust_store
@@ -76,6 +77,5 @@ impl State {
         // TODO: Decide when removed devices should also lose their metadata and reports.
         self.child_devices = child_devices;
         changed
-
     }
 }

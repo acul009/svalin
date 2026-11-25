@@ -38,7 +38,7 @@ reqwest = { workspace = true, features = ["json", "rustls", "stream"] }
 zeroize = { workspace = true, features = ["derive"] }
 dashmap.workspace = true
 openmls_sqlx_storage.workspace = true
-windows-registry = "0.6.1"
+windows-registry = "0.100.0"
 windows-service = "0.8.1"
 tracing-appender = "0.2.5"
 sqlx.workspace = true
