@@ -21,7 +21,9 @@ use tokio_util::sync::CancellationToken;
 
 use crate::client::Profile;
 use crate::shared::commands::get_user_credentials::GetUserCredential;
-use crate::shared::commands::subscribe_trust_store::SubscribeTrustStore;
+use crate::shared::commands::subscribe_trust_store::{
+    SubscribeTrustStore, Update as SubscriptionUpdate,
+};
 use crate::store::client_store::ClientStore;
 use crate::util::location::{Location, LocationError};
 
@@ -114,25 +116,28 @@ async fn connect_internal_1(
     )
     .await?;
 
-    let user_credential = rpc
-        .upstream_connection()
-        .dispatch(GetUserCredential)
-        .await?;
-    let key = user_credential
-        .params
-        .derive_encryption_key(connection_info.password)
-        .await?;
-    let user_credential = user_credential.credential.decrypt(&key)?;
+    let (subscription_send, mut subscription_recv) = mpsc::channel(16);
+    tokio::spawn(async move {
+        while let Some(update) = subscription_recv.recv().await {
+            let update = match update {
+                SubscriptionUpdate::Block(block) => Update::TrustStore(block),
+                SubscriptionUpdate::Ready(digest) => Update::TrustStoreReady(digest),
+            };
+            if send.send(update).await.is_err() {
+                break;
+            }
+        }
+    });
 
+    // This function already runs in its own Tokio task, so we can await the subscription here.
     rpc.upstream_connection()
         .dispatch(SubscribeTrustStore::new(
             trust_store_snapshot,
             client_store.transaction_store().clone(),
-            send,
+            subscription_send,
             cancel,
         ))
         .await?;
-    todo!();
     Ok(())
 }
 

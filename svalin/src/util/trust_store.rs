@@ -9,11 +9,7 @@ use svalin_pki::{
     secure_chain::UncheckedBlock,
     trust_store::{self, TrustStore},
 };
-use svalin_rpc::rpc::connection::Connection;
-use tokio::sync::oneshot;
 use tokio_util::{sync::CancellationToken, task::TaskTracker};
-
-use crate::shared::commands::update_trust_store::UpdateTrustStore;
 
 pub trait Store {
     fn load_latest_checkpoint(
@@ -121,32 +117,6 @@ pub async fn load_trust_store(
     });
 
     Ok(trust_store)
-}
-
-/// This function uses the given connection to download updates for the Trust Store.
-/// It will return once all current updates have been downloaded and applied,
-/// but it will continue to download and apply updates in a background task.
-pub async fn update_trust_store(
-    trust_store: Arc<RwLock<TrustStore>>,
-    store: Arc<crate::store::trust_store_transaction_store::TrustStoreTransactionStore>,
-    connection: impl Connection + 'static,
-    cancel: CancellationToken,
-    task_tracker: &TaskTracker,
-) -> anyhow::Result<()> {
-    let (send, recv) = oneshot::channel();
-
-    task_tracker.spawn(async move {
-        if let Err(err) = connection
-            .dispatch(UpdateTrustStore::new(trust_store, store, send, cancel))
-            .await
-        {
-            tracing::error!("Error updating trust store: {:#}\n{:?}", err, err);
-        }
-    });
-
-    recv.await?;
-
-    Ok(())
 }
 
 pub async fn save_trust_store(

@@ -16,6 +16,7 @@ use tokio::{select, sync::mpsc};
 use tokio_util::sync::CancellationToken;
 
 const CHECKPOINT_INTERVAL: u64 = 100;
+const COMMAND_KEY: &str = "update-trust-store";
 
 pub enum Update {
     Block(CheckedBlock<trust_store::Transaction>),
@@ -68,9 +69,7 @@ impl SubscribeTrustStore {
             .await
             .context("error writing block to db")?;
         *transactions_since_last_checkpoint += 1;
-        self.updates
-            .send(Update::Block(block.clone()))
-            .await?;
+        self.updates.send(Update::Block(block.clone())).await?;
         self.trust_store.apply(block);
         if *transactions_since_last_checkpoint >= CHECKPOINT_INTERVAL {
             let checkpoint = self.trust_store.export();
@@ -92,7 +91,7 @@ impl CommandDispatcher for SubscribeTrustStore {
     type Request = u64;
 
     fn key() -> String {
-        "update-trust-store".into()
+        COMMAND_KEY.into()
     }
 
     fn get_request(&self) -> &Self::Request {
@@ -134,9 +133,7 @@ impl CommandDispatcher for SubscribeTrustStore {
         }
 
         let digest = self.trust_store.digest();
-        self.updates
-            .send(Update::Ready(digest))
-            .await?;
+        self.updates.send(Update::Ready(digest)).await?;
         self.trust_store.enable_real_time_ratchet();
         tracing::debug!("trust store subscriber is up to date");
 
@@ -184,7 +181,7 @@ impl CommandHandler for SubscribeTrustStoreHandler {
     type Request = u64;
 
     fn key() -> String {
-        SubscribeTrustStore::key()
+        COMMAND_KEY.into()
     }
 
     async fn handle(

@@ -84,19 +84,29 @@ This is a specific freeze scenario related to SEC-002: the returning device need
 
 The solution will include the guardian task described in SEC-002. The exact implementation is to be determined.
 
-## SEC-007: Live trust synchronization can stop without withdrawing access
+## SEC-007a: Agent trust synchronization can stop without closing the connection
 
-**Status:** Open; confirmed by source inspection.
+**Status:** Open; confirmed by source inspection. Agent instance of the former SEC-007.
 
-**Affected code:** [`update_trust_store`](../svalin/src/util/trust_store.rs), [`UpdateTrustStore`](../svalin/src/shared/commands/update_trust_store.rs), and the new [`SubscribeTrustStore`](../svalin/src/shared/commands/subscribe_trust_store.rs) integration in [`ProfileState`](../svalin/src/profile.rs).
+**Affected code:** [`update_trust_store` in agent.rs](../svalin/src/agent.rs) and [`SubscribeTrustStore`](../svalin/src/shared/commands/subscribe_trust_store.rs).
 
-After initial synchronization, a live update error is logged and the background task exits. The client or agent continues operating with its existing trust state, without requiring synchronization to recover. Later trust changes would no longer be received through that task.
-
-The same requirement applies to the new subscriber: a failure during initial catch-up or live updates must not leave the underlying connection open with stale or inconsistent trust state.
+The agent helper logs subscription errors and lets the subscription task exit. Its receiving task stops when the update channel closes, or when it detects a readiness digest mismatch. Neither task explicitly severs the underlying connection. The agent can therefore continue operating with stale trust state after synchronization stops.
 
 ### Intended fix
 
-Any failure in the trust-store subscriber must sever the underlying open connection and stop its dependent tasks. Closing only the subscription RPC stream, logging the error, or marking the profile disconnected is insufficient. This includes validation, digest mismatch, persistence, transport, and update-delivery failures. Reconnection must establish trust synchronization again before normal operation resumes.
+A trust-store subscription or receiving-task failure during initial catch-up or live updates must sever the agent's underlying open connection and stop its dependent tasks. This includes validation, digest mismatch, persistence, transport, and update-delivery failures. Logging an error, closing only the subscription RPC stream, or dropping the update channel is insufficient. Unexpected subscription termination must also trigger shutdown. Reconnection must establish trust synchronization again before normal operation resumes.
+
+## SEC-007b: Client trust synchronization can stop without closing the connection
+
+**Status:** Open; confirmed by source inspection. Client instance of the former SEC-007.
+
+**Affected code:** [`ProfileState`, `connect_internal_1`, and the update mapping task](../svalin/src/profile.rs), and [`SubscribeTrustStore`](../svalin/src/shared/commands/subscribe_trust_store.rs).
+
+The client connection task logs subscription errors and sends a disconnected-state update. The mapping task stops when the subscription channel closes or forwarding to the profile fails. These paths do not explicitly sever the underlying connection; changing the profile's displayed connection state does not enforce connection shutdown. Trust synchronization can therefore stop while the connection remains open with stale trust state.
+
+### Intended fix
+
+A trust-store subscription, mapping-task, or profile update-processing failure during initial catch-up or live updates must sever the client's underlying open connection and stop its dependent tasks. This includes validation, digest mismatch, persistence, transport, and update-delivery failures. Logging an error, closing only the subscription RPC stream, or marking the profile disconnected is insufficient. Unexpected subscription termination must also trigger shutdown. Reconnection must establish trust synchronization again before normal operation resumes.
 
 ## SEC-008: Established connections are not revalidated for each command
 

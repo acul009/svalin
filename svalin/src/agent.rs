@@ -1,9 +1,13 @@
 use std::{sync::Arc, time::Duration};
 
+use crate::shared::commands::subscribe_trust_store::{
+    SubscribeTrustStore, Update as TrustStoreUpdate,
+};
 use crate::store::agent_store::AgentStore;
 use anyhow::{Context, Result, anyhow};
 use openmls_sqlx_storage::SqliteStorageProvider;
 use serde::{Deserialize, Serialize};
+use svalin_pki::trust_store::writer::TrustStoreWriter;
 use svalin_pki::{
     EncryptedCredential, ExactVerififier, TrustStoreVerifier, UnverifiedCertificate, Verifier,
     get_current_timestamp, mls::provider::MessagePackCodec,
@@ -16,7 +20,7 @@ use svalin_rpc::{
         connection::{Connection, ServeableConnectionBase},
     },
 };
-use tokio::sync::mpsc;
+use tokio::sync::{mpsc, oneshot};
 use tokio_util::{sync::CancellationToken, task::TaskTracker};
 use tracing::instrument;
 
@@ -26,8 +30,13 @@ mod mls;
 pub use init::init;
 pub use mls::MlsAction;
 
+use crate::shared::commands::{
+    recreate_device_group::RecreateDeviceGroupHandler, terminal::RemoteTerminalHandler,
+    update_agent::UpdateAgentHandler,
+};
+use crate::shared::join_agent::AgentInitPayload;
+use crate::util::key_storage::KeySource;
 use crate::util::location::{Location, LocationError};
-use crate::util::{key_storage::KeySource, trust_store::save_trust_store};
 use crate::{
     client::tunnel_manager::tcp::TcpForwardHandler,
     message_streaming::agent::AgentMessageDispatcher,
@@ -43,14 +52,6 @@ use crate::{
     permissions::default_permission_handler::DefaultPermissionHandler,
 };
 use crate::{mls::MlsAgent, remote_key_retriever::RemoteKeyRetriever};
-use crate::{
-    shared::commands::{
-        recreate_device_group::RecreateDeviceGroupHandler, terminal::RemoteTerminalHandler,
-        update_agent::UpdateAgentHandler,
-    },
-    util::trust_store::update_trust_store,
-};
-use crate::{shared::join_agent::AgentInitPayload, util::trust_store::load_trust_store};
 
 #[instrument]
 pub async fn run(cancel: CancellationToken, profile: &str) -> Result<()> {
@@ -99,10 +100,11 @@ pub async fn run(cancel: CancellationToken, profile: &str) -> Result<()> {
 
     let tasks = TaskTracker::new();
 
-    let agent_store = AgentStore::open(data_dir(profile)?.push("agent-store.sqlite")).await?;
+    let agent_store = open_agent_store(profile).await?;
     let trust_store = agent_store.transaction_store().read_trust_store().await?;
+    let trust_store_reader = trust_store.reader();
     update_trust_store(
-        trust_store.clone(),
+        trust_store,
         agent_store.transaction_store().clone(),
         rpc.upstream_connection(),
         cancel.clone(),
@@ -110,6 +112,7 @@ pub async fn run(cancel: CancellationToken, profile: &str) -> Result<()> {
     )
     .await
     .context("error updating trust store")?;
+    let trust_store = trust_store_reader;
 
     let storage_provider = open_mls_store(profile)
         .await
@@ -218,6 +221,54 @@ pub async fn run(cancel: CancellationToken, profile: &str) -> Result<()> {
     Ok(())
 }
 
+/// This function uses the given connection to download updates for the Trust Store.
+/// It will return once all current updates have been downloaded and applied,
+/// but it will continue to download and apply updates in a background task.
+pub async fn update_trust_store(
+    trust_store: TrustStoreWriter,
+    store: Arc<crate::store::trust_store_transaction_store::TrustStoreTransactionStore>,
+    connection: impl Connection + 'static,
+    cancel: CancellationToken,
+    task_tracker: &TaskTracker,
+) -> anyhow::Result<()> {
+    let (ready_send, ready_recv) = oneshot::channel();
+    let (updates_send, mut updates_recv) = mpsc::channel(16);
+    let snapshot = trust_store.as_reader().snapshot();
+    let subscriber = SubscribeTrustStore::new(snapshot, store, updates_send, cancel);
+
+    task_tracker.spawn(async move {
+        if let Err(err) = connection.dispatch(subscriber).await {
+            tracing::error!("Error updating trust store: {:#}\n{:?}", err, err);
+        }
+    });
+
+    task_tracker.spawn(async move {
+        let mut trust_store = trust_store;
+        let mut ready_send = Some(ready_send);
+        while let Some(update) = updates_recv.recv().await {
+            match update {
+                TrustStoreUpdate::Block(block) => trust_store.apply(block),
+                TrustStoreUpdate::Ready(digest) => {
+                    if digest != trust_store.as_reader().digest() {
+                        tracing::error!(
+                            "Trust store digest mismatch after initial synchronization"
+                        );
+                        break;
+                    }
+                    trust_store.enable_real_time_ratchet();
+                    if let Some(ready_send) = ready_send.take() {
+                        let _ = ready_send.send(());
+                    }
+                }
+            }
+        }
+    });
+
+    ready_recv.await?;
+
+    Ok(())
+}
+
 async fn cleanup_on_start() -> anyhow::Result<()> {
     tracing::trace!("deleting temp files");
     let temp_dir = temp_dir()?;
@@ -247,9 +298,13 @@ pub async fn init_with(data: AgentInitPayload, profile: &str) -> Result<()> {
         return Err(anyhow!("Agent configuration already exists"));
     }
 
-    save_config(&config, profile).await?;
+    let store = open_agent_store(profile).await?;
+    store
+        .transaction_store()
+        .store_checkpoint(&data.trust_store)
+        .await?;
 
-    save_trust_store(trust_store_path(profile)?.as_path(), &data.trust_store).await?;
+    save_config(&config, profile).await?;
 
     Ok(())
 }
@@ -274,6 +329,14 @@ async fn get_config(profile: &str) -> Result<Option<AgentConfig>> {
     } else {
         Ok(None)
     }
+}
+
+async fn open_agent_store(profile: &str) -> Result<AgentStore> {
+    let location = data_dir(profile)?
+        .push("agent-store.sqlite")
+        .ensure_parent_exists()
+        .await?;
+    Ok(AgentStore::open(location).await?)
 }
 
 fn mls_db_path(profile: &str) -> Result<Location, LocationError> {
