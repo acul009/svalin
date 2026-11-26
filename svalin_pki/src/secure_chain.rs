@@ -138,8 +138,11 @@ impl<S: State> Chain<S> {
         let block = block.verify_signature(certificate)?;
 
         if let Some(last) = &self.last_block {
-            if block.sequence != last.sequence + 1 {
-                return Err(CheckBlockError::SequenceMismatch);
+            if block.sequence <= last.sequence {
+                return Err(CheckBlockError::SequenceTooLow);
+            }
+            if block.sequence > last.sequence + 1 {
+                return Err(CheckBlockError::SequenceTooHigh);
             }
             if block.previous_block_hash != last.digest() {
                 return Err(CheckBlockError::PreviousBlockHashMismatch);
@@ -149,8 +152,11 @@ impl<S: State> Chain<S> {
                 return Err(CheckBlockError::TimeToEarly(block.time, last.time));
             }
         } else {
-            if block.sequence != 1 {
-                return Err(CheckBlockError::SequenceMismatch);
+            if block.sequence < 1 {
+                return Err(CheckBlockError::SequenceTooLow);
+            }
+            if block.sequence > 1 {
+                return Err(CheckBlockError::SequenceTooHigh);
             }
             if block.previous_block_hash != BlockDigest::empty() {
                 return Err(CheckBlockError::PreviousBlockHashMismatch);
@@ -276,8 +282,10 @@ where
 
 #[derive(Debug, thiserror::Error)]
 pub enum CheckBlockError<Inner> {
-    #[error("block sequence mismatch")]
-    SequenceMismatch,
+    #[error("block sequence is too low")]
+    SequenceTooLow,
+    #[error("block sequence is too high")]
+    SequenceTooHigh,
     #[error("previous block hash mismatch")]
     PreviousBlockHashMismatch,
     #[error("block time {0} is earlier than previous block time {1}")]
