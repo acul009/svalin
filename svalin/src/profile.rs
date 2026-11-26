@@ -1,10 +1,8 @@
-use std::sync::{Arc, RwLock};
-
 pub mod persistent;
 pub mod warnings;
 
 pub enum Update {
-    TrustStore(UncheckedBlock<svalin_pki::trust_store::Transaction>),
+    TrustStore(CheckedBlock<svalin_pki::trust_store::Transaction>),
     TrustStoreReady(ChainDigest),
     Persistent(persistent::Update),
     ConnectionState(ConnectionState),
@@ -12,8 +10,7 @@ pub enum Update {
 
 use anyhow::{Context, Result};
 use secrecy::SecretSlice;
-use svalin_pki::secure_chain::{ChainDigest, UncheckedBlock};
-use svalin_pki::trust_store::TrustStore;
+use svalin_pki::secure_chain::{ChainDigest, CheckedBlock};
 use svalin_pki::trust_store::reader::TrustStoreReader;
 use svalin_pki::trust_store::writer::TrustStoreWriter;
 use svalin_pki::{Credential, TrustStoreVerifier, Verifier};
@@ -24,10 +21,9 @@ use tokio_util::sync::CancellationToken;
 
 use crate::client::Profile;
 use crate::shared::commands::get_user_credentials::GetUserCredential;
-use crate::shared::commands::trust_store_update::UpdateTrustStore;
+use crate::shared::commands::subscribe_trust_store::SubscribeTrustStore;
 use crate::store::client_store::ClientStore;
 use crate::util::location::{Location, LocationError};
-use crate::util::trust_store::read_trust_store;
 
 pub struct ProfileState {
     connection_info: ConnectionInfo,
@@ -72,11 +68,6 @@ impl ProfileState {
     pub fn update(&mut self, update: Update) -> Result<()> {
         match update {
             Update::TrustStore(block) => {
-                let block = match self.trust_store.check(block) {
-                    Ok(block) => block,
-                    Err(e) => anyhow::bail!("Trust store update failed: {}", e),
-                };
-
                 self.trust_store.apply(block);
                 let devices = self.persistent.update_from_trust_store(
                     self.trust_store.as_reader(),
@@ -114,10 +105,11 @@ async fn connect_internal_1(
     client_store: ClientStore,
 ) -> Result<()> {
     let connection_info = connection_info;
+    let trust_store_snapshot = trust_store.snapshot();
     let rpc = RpcClient::connect(
         &connection_info.upstream_address,
         Some(&connection_info.device_credential),
-        TrustStoreVerifier::new(trust_store.clone()).to_tls_verifier(),
+        TrustStoreVerifier::new(trust_store).to_tls_verifier(),
         cancel.clone(),
     )
     .await?;
@@ -133,8 +125,8 @@ async fn connect_internal_1(
     let user_credential = user_credential.credential.decrypt(&key)?;
 
     rpc.upstream_connection()
-        .dispatch(UpdateTrustStore::new(
-            trust_store,
+        .dispatch(SubscribeTrustStore::new(
+            trust_store_snapshot,
             client_store.transaction_store().clone(),
             send,
             cancel,
@@ -178,13 +170,11 @@ pub async fn unlock(profile_name: &str, password: SecretSlice<u8>) -> Result<Pro
     let client_db_path = profile_dir.clone().push("client-store.sqlite");
     let client_store = ClientStore::open(client_db_path).await?;
 
-    let trust_store_path = profile_dir.push("trust_store.json").to_pathbuf();
-    let trust_store =
-        read_trust_store(&trust_store_path, client_store.transaction_store().as_ref()).await?;
+    let trust_store = client_store.transaction_store().read_trust_store().await?;
 
     let mut persistent = persistent::State::default();
     let devices = persistent.update_from_trust_store(
-        &trust_store,
+        trust_store.as_reader(),
         connection_info.device_credential.certificate().issuer(),
     );
 
@@ -197,7 +187,7 @@ pub async fn unlock(profile_name: &str, password: SecretSlice<u8>) -> Result<Pro
         connection_info,
         connection_state: ConnectionState::Disconnected,
         client_store,
-        trust_store: Arc::new(RwLock::new(trust_store)),
+        trust_store,
         persistent,
         warnings,
     })

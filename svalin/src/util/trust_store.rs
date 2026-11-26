@@ -7,7 +7,7 @@ use std::{
 use anyhow::Context;
 use svalin_pki::{
     secure_chain::UncheckedBlock,
-    trust_store::{self, TrustStore, writer::TrustStoreWriter},
+    trust_store::{self, TrustStore},
 };
 use svalin_rpc::rpc::connection::Connection;
 use tokio::sync::oneshot;
@@ -16,6 +16,10 @@ use tokio_util::{sync::CancellationToken, task::TaskTracker};
 use crate::shared::commands::update_trust_store::UpdateTrustStore;
 
 pub trait Store {
+    fn load_latest_checkpoint(
+        &self,
+    ) -> impl Future<Output = anyhow::Result<trust_store::Exported>>;
+
     fn load_all_after(
         &self,
         after: u64,
@@ -23,6 +27,10 @@ pub trait Store {
 }
 
 impl Store for crate::store::trust_store_transaction_store::TrustStoreTransactionStore {
+    async fn load_latest_checkpoint(&self) -> anyhow::Result<trust_store::Exported> {
+        Ok(self.load_latest_checkpoint().await?)
+    }
+
     async fn load_all_after(
         &self,
         after: u64,
@@ -32,6 +40,10 @@ impl Store for crate::store::trust_store_transaction_store::TrustStoreTransactio
 }
 
 impl Store for crate::store::server_store::TrustStoreTransactionStore {
+    async fn load_latest_checkpoint(&self) -> anyhow::Result<trust_store::Exported> {
+        Ok(self.load_latest_checkpoint().await?)
+    }
+
     async fn load_all_after(
         &self,
         after: u64,
@@ -40,20 +52,17 @@ impl Store for crate::store::server_store::TrustStoreTransactionStore {
     }
 }
 
-/// Loads the local snapshot and checks and applies newer stored transactions.
+/// Loads the latest checkpoint and checks and applies newer stored transactions.
 /// Does not write files or start background tasks.
 pub async fn read_trust_store(
-    file_location: &Path,
     store: &impl Store,
 ) -> anyhow::Result<TrustStore> {
-    let exported = tokio::fs::read(file_location)
+    let exported = store
+        .load_latest_checkpoint()
         .await
-        .context("failed to read trust store file")?;
-    let exported: trust_store::Exported =
-        serde_json::from_slice(&exported).context("failed to deserialize trust store")?;
+        .context("failed to load trust store checkpoint")?;
 
-    let mut trust_store =
-        TrustStoreWriter::import(exported).context("failed to import trust store")?;
+    let mut trust_store = TrustStore::import(exported).context("failed to import trust store")?;
     let transactions = store
         .load_all_after(trust_store.sequence())
         .await

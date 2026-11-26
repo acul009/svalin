@@ -7,12 +7,19 @@ use crate::{
 
 use super::{CompleteCertChainError, Exported, LoadCertChainError, TrustStore};
 
-#[derive(Clone)]
+#[derive(Clone, Debug)]
 pub struct TrustStoreReader {
     pub(super) inner: Arc<RwLock<TrustStore>>,
 }
 
 impl TrustStoreReader {
+    /// Exports and re-imports the store, restoring the time ratchet as a fixed timestamp.
+    /// Panics if the chain is empty or importing the exported state fails.
+    pub fn snapshot(&self) -> TrustStore {
+        let exported = self.export();
+        TrustStore::import(exported).expect("exported trust store should be valid")
+    }
+
     pub fn export(&self) -> Exported {
         self.inner.read().unwrap().export()
     }

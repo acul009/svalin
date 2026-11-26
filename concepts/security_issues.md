@@ -88,13 +88,15 @@ The solution will include the guardian task described in SEC-002. The exact impl
 
 **Status:** Open; confirmed by source inspection.
 
-**Affected code:** [`update_trust_store`](../svalin/src/util/trust_store.rs) and [`UpdateTrustStore`](../svalin/src/shared/commands/update_trust_store.rs).
+**Affected code:** [`update_trust_store`](../svalin/src/util/trust_store.rs), [`UpdateTrustStore`](../svalin/src/shared/commands/update_trust_store.rs), and the new [`SubscribeTrustStore`](../svalin/src/shared/commands/subscribe_trust_store.rs) integration in [`ProfileState`](../svalin/src/profile.rs).
 
 After initial synchronization, a live update error is logged and the background task exits. The client or agent continues operating with its existing trust state, without requiring synchronization to recover. Later trust changes would no longer be received through that task.
 
+The same requirement applies to the new subscriber: a failure during initial catch-up or live updates must not leave the underlying connection open with stale or inconsistent trust state.
+
 ### Intended fix
 
-To be determined.
+Any failure in the trust-store subscriber must sever the underlying open connection and stop its dependent tasks. Closing only the subscription RPC stream, logging the error, or marking the profile disconnected is insufficient. This includes validation, digest mismatch, persistence, transport, and update-delivery failures. Reconnection must establish trust synchronization again before normal operation resumes.
 
 ## SEC-008: Established connections are not revalidated for each command
 

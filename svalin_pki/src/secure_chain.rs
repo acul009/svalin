@@ -187,6 +187,7 @@ impl<S: State> Chain<S> {
             panic!("cannot export empty chain")
         };
         ExportedChain {
+            sequence: last_block.sequence,
             state: self.state.export(),
             last_block_signer: last_block.signed_by().clone().to_unverified(),
             last_block: last_block.pack().clone(),
@@ -244,11 +245,19 @@ impl Digestible for BlockDigest {
 
 #[derive(Serialize, Deserialize)]
 pub struct ExportedChain<S: State> {
+    sequence: u64,
     state: S::Exported,
     last_block: UncheckedBlock<S::Transaction>,
     last_block_signer: UnverifiedCertificate,
     time_ratchet: u64,
 }
+
+impl<S: State> ExportedChain<S> {
+    pub fn sequence(&self) -> u64 {
+        self.sequence
+    }
+}
+
 impl<S> Clone for ExportedChain<S>
 where
     S: State,
@@ -256,6 +265,7 @@ where
 {
     fn clone(&self) -> Self {
         Self {
+            sequence: self.sequence,
             state: self.state.clone(),
             last_block: self.last_block.clone(),
             last_block_signer: self.last_block_signer.clone(),

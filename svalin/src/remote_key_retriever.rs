@@ -1,8 +1,6 @@
-use std::sync::{Arc, RwLock};
-
 use svalin_pki::{
     mls::{SvalinGroupId, key_retriever::KeyRetriever},
-    trust_store::TrustStore,
+    trust_store::reader::TrustStoreReader,
 };
 use svalin_rpc::rpc::connection::{Connection, direct_connection::DirectConnection};
 
@@ -21,10 +19,10 @@ pub enum RemoteKeyRetrieverError {
 #[derive(Clone)]
 pub struct RemoteKeyRetriever {
     connection: DirectConnection,
-    trust_store: Arc<RwLock<TrustStore>>,
+    trust_store: TrustStoreReader,
 }
 impl RemoteKeyRetriever {
-    pub(crate) fn new(connection: DirectConnection, trust_store: Arc<RwLock<TrustStore>>) -> Self {
+    pub(crate) fn new(connection: DirectConnection, trust_store: TrustStoreReader) -> Self {
         Self {
             connection,
             trust_store,
@@ -41,22 +39,14 @@ impl KeyRetriever for RemoteKeyRetriever {
     ) -> Result<Vec<svalin_pki::SpkiHash>, Self::Error> {
         match id {
             SvalinGroupId::DeviceGroup(spki_hash) => {
-                let chain = self
-                    .trust_store
-                    .read()
-                    .unwrap()
-                    .get_certificate_chain(spki_hash)?;
+                let chain = self.trust_store.get_certificate_chain(spki_hash)?;
 
                 let required_members = chain.iter().map(|cert| cert.spki_hash().clone()).collect();
 
                 Ok(required_members)
             }
             SvalinGroupId::DeviceMetaGroup(spki_hash) => {
-                let chain = self
-                    .trust_store
-                    .read()
-                    .unwrap()
-                    .get_certificate_chain(spki_hash)?;
+                let chain = self.trust_store.get_certificate_chain(spki_hash)?;
                 let required_members = chain
                     .iter()
                     // Skip the device itself

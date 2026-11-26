@@ -100,14 +100,7 @@ pub async fn run(cancel: CancellationToken, profile: &str) -> Result<()> {
     let tasks = TaskTracker::new();
 
     let agent_store = AgentStore::open(data_dir(profile)?.push("agent-store.sqlite")).await?;
-    let trust_store = load_trust_store(
-        trust_store_path(profile)?.to_path_buf(),
-        agent_store.transaction_store().as_ref(),
-        cancel.clone(),
-        &tasks,
-    )
-    .await
-    .context("error loading trust store")?;
+    let trust_store = agent_store.transaction_store().read_trust_store().await?;
     update_trust_store(
         trust_store.clone(),
         agent_store.transaction_store().clone(),
@@ -271,10 +264,6 @@ pub fn temp_dir() -> Result<Location, LocationError> {
 
 fn config_path(profile: &str) -> Result<Location, LocationError> {
     Ok(data_dir(profile)?.push("config.json"))
-}
-
-fn trust_store_path(profile: &str) -> Result<Location, LocationError> {
-    Ok(data_dir(profile)?.push("trust-store.json"))
 }
 
 async fn get_config(profile: &str) -> Result<Option<AgentConfig>> {

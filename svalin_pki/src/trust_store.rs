@@ -1,5 +1,5 @@
-pub mod writer;
 pub mod reader;
+pub mod writer;
 
 use std::{
     collections::{BTreeMap, HashMap, HashSet},
@@ -166,6 +166,12 @@ impl TrustStore {
 #[derive(Clone, Serialize, Deserialize)]
 pub struct Exported {
     chain: secure_chain::ExportedChain<State>,
+}
+
+impl Exported {
+    pub fn sequence(&self) -> u64 {
+        self.chain.sequence()
+    }
 }
 
 impl Debug for Exported {

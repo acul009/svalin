@@ -1,16 +1,26 @@
+use std::sync::{Arc, RwLock};
+
 use crate::{
     Certificate, Credential,
     secure_chain::{CheckedBlock, UncheckedBlock},
 };
 
 use super::reader::TrustStoreReader;
-use super::{CheckBlockError, CreateBlockError, Transaction};
+use super::{CheckBlockError, CreateBlockError, Transaction, TrustStore};
 
 pub struct TrustStoreWriter {
     reader: TrustStoreReader,
 }
 
 impl TrustStoreWriter {
+    pub fn from_trust_store(trust_store: TrustStore) -> Self {
+        Self {
+            reader: TrustStoreReader {
+                inner: Arc::new(RwLock::new(trust_store)),
+            },
+        }
+    }
+
     pub fn reader(&self) -> TrustStoreReader {
         self.reader.clone()
     }
