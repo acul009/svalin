@@ -12,6 +12,5 @@ pub mod terminal;
 pub mod subscribe_trust_store;
 pub mod update_agent;
 pub mod update_mls;
-pub mod update_trust_store;
 // Old variation of update_mls
 // pub mod update_user_mls;

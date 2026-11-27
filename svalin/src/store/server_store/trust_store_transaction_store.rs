@@ -1,23 +1,20 @@
-use std::{
-    ops::Deref,
-    sync::{
-        Arc,
-        atomic::{AtomicU64, Ordering},
-    },
+use std::sync::{
+    Arc,
+    atomic::{AtomicU64, Ordering},
 };
 
+use anyhow::Context;
+use futures::TryStreamExt;
 use svalin_pki::{
     secure_chain::{CheckedBlock, UncheckedBlock},
-    trust_store,
+    trust_store::{self, writer::TrustStoreWriter},
 };
-use tokio::sync::broadcast;
 
 #[derive(Debug)]
 // TODO: Probably unify persistence with the client transaction store, keeping server broadcasting separate.
 pub struct TrustStoreTransactionStore {
     pool: sqlx::SqlitePool,
     current_sequence: AtomicU64,
-    broadcast: broadcast::Sender<(u64, Arc<UncheckedBlock<trust_store::Transaction>>)>,
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -67,17 +64,39 @@ impl TrustStoreTransactionStore {
         Ok(())
     }
 
-    pub async fn load_latest_checkpoint(
-        &self,
-    ) -> Result<trust_store::Exported, LoadTransactionError> {
-        let data: Vec<u8> = sqlx::query_scalar(
+    pub async fn read_trust_store(&self) -> anyhow::Result<TrustStoreWriter> {
+        let checkpoint: Vec<u8> = sqlx::query_scalar(
             "SELECT data FROM trust_store_checkpoints ORDER BY sequence DESC LIMIT 1",
         )
         .fetch_one(&self.pool)
-        .await?;
+        .await
+        .context("failed to load trust store checkpoint")?;
 
-        let checkpoint = rmp_serde::from_slice(&data)?;
-        Ok(checkpoint)
+        let checkpoint = rmp_serde::from_slice(&checkpoint)
+            .context("failed to decode trust store checkpoint")?;
+        let mut trust_store = trust_store::TrustStore::import(checkpoint)
+            .context("failed to import trust store checkpoint")?;
+
+        let mut transactions = sqlx::query_scalar::<_, Vec<u8>>(
+            "SELECT data FROM trust_store_transactions WHERE sequence > ? ORDER BY sequence ASC",
+        )
+        .bind(trust_store.sequence() as i64)
+        .fetch(&self.pool);
+
+        while let Some(data) = transactions
+            .try_next()
+            .await
+            .context("failed to load trust store transaction")?
+        {
+            let block =
+                rmp_serde::from_slice(&data).context("failed to decode trust store transaction")?;
+            let block = trust_store
+                .check(block)
+                .context("failed to check trust store transaction")?;
+            trust_store.apply(block);
+        }
+
+        Ok(TrustStoreWriter::from_trust_store(trust_store))
     }
 
     pub async fn open(pool: sqlx::SqlitePool) -> Result<Arc<Self>, sqlx::Error> {
@@ -93,7 +112,6 @@ impl TrustStoreTransactionStore {
         Ok(Arc::new(Self {
             pool,
             current_sequence: AtomicU64::new(current_sequence as u64),
-            broadcast: broadcast::channel(100).0,
         }))
     }
 
@@ -117,32 +135,22 @@ impl TrustStoreTransactionStore {
         .await?;
         self.current_sequence
             .store(transaction.sequence(), Ordering::Relaxed);
-        self.broadcast
-            .send((transaction.sequence(), Arc::new(transaction.to_unchecked())))
-            .map_err(|_| TransactionStoreError::BroadcastError)?;
         Ok(())
     }
 
-    pub async fn load_all_after(
+    pub async fn load_chunk_after(
         &self,
         after: u64,
-    ) -> Result<
-        (
-            Vec<UncheckedBlock<trust_store::Transaction>>,
-            broadcast::Receiver<(u64, Arc<UncheckedBlock<trust_store::Transaction>>)>,
-        ),
-        LoadTransactionError,
-    > {
-        let mut receiver = self.broadcast.subscribe();
+    ) -> Result<Vec<UncheckedBlock<trust_store::Transaction>>, LoadTransactionError> {
         let transactions = sqlx::query!(
-            "SELECT sequence, data FROM trust_store_transactions WHERE sequence > ? ORDER BY sequence ASC",
+            "SELECT sequence, data FROM trust_store_transactions WHERE sequence > ? ORDER BY sequence ASC LIMIT 20",
             after as i64
         )
         .fetch_all(&self.pool)
         .await?;
 
         let mut last = after;
-        let mut transactions = transactions
+        let transactions = transactions
             .into_iter()
             .map(|record| {
                 let block: UncheckedBlock<trust_store::Transaction> =
@@ -152,14 +160,7 @@ impl TrustStoreTransactionStore {
             })
             .collect::<Result<Vec<_>, rmp_serde::decode::Error>>()?;
 
-        while let Ok((sequence, block)) = receiver.try_recv() {
-            if sequence > last {
-                transactions.push(block.deref().clone());
-                break;
-            }
-        }
-
-        Ok((transactions, receiver))
+        Ok(transactions)
     }
 }
 

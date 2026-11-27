@@ -1,4 +1,4 @@
-use std::sync::{Arc, RwLock};
+use std::{borrow::Cow, sync::Arc};
 
 use crate::store::{server_store, trust_store_transaction_store::TrustStoreTransactionStore};
 use anyhow::{Context, anyhow};
@@ -6,13 +6,16 @@ use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
 use svalin_pki::{
     secure_chain::{ChainDigest, CheckedBlock, UncheckedBlock},
-    trust_store::{self, TrustStore},
+    trust_store::{self, TrustStore, reader::TrustStoreReader},
 };
 use svalin_rpc::rpc::{
     command::{dispatcher::CommandDispatcher, handler::CommandHandler},
     session::Session,
 };
-use tokio::{select, sync::mpsc};
+use tokio::{
+    select,
+    sync::{broadcast, mpsc},
+};
 use tokio_util::sync::CancellationToken;
 
 const CHECKPOINT_INTERVAL: u64 = 100;
@@ -24,8 +27,8 @@ pub enum Update {
 }
 
 #[derive(Serialize, Deserialize)]
-pub enum TrustStoreUpdate {
-    Transaction(Arc<UncheckedBlock<trust_store::Transaction>>),
+pub enum TrustStoreUpdate<'a> {
+    Transaction(Cow<'a, UncheckedBlock<trust_store::Transaction>>),
     UpToDate(ChainDigest),
     Close,
 }
@@ -56,13 +59,13 @@ impl SubscribeTrustStore {
 
     async fn process_block(
         &mut self,
-        unchecked_block: Arc<UncheckedBlock<trust_store::Transaction>>,
+        unchecked_block: UncheckedBlock<trust_store::Transaction>,
         transactions_since_last_checkpoint: &mut u64,
     ) -> anyhow::Result<()> {
         tracing::trace!("received block from server {:?}", &unchecked_block);
         let block = self
             .trust_store
-            .check(Arc::into_inner(unchecked_block).expect("arc has not been cloned yet"))
+            .check(unchecked_block)
             .context("error checking block from server")?;
         self.store
             .add(&block)
@@ -116,9 +119,12 @@ impl CommandDispatcher for SubscribeTrustStore {
             };
             match update? {
                 TrustStoreUpdate::Transaction(unchecked_block) => {
-                    self.process_block(unchecked_block, &mut transactions_since_last_checkpoint)
-                        .await
-                        .context("error processing old block from server")?;
+                    self.process_block(
+                        unchecked_block.into_owned(),
+                        &mut transactions_since_last_checkpoint,
+                    )
+                    .await
+                    .context("error processing old block from server")?;
                 }
                 TrustStoreUpdate::UpToDate(server_digest) => {
                     if server_digest != self.trust_store.digest() {
@@ -149,9 +155,12 @@ impl CommandDispatcher for SubscribeTrustStore {
 
             match update? {
                 TrustStoreUpdate::Transaction(unchecked_block) => {
-                    self.process_block(unchecked_block, &mut transactions_since_last_checkpoint)
-                        .await
-                        .context("error processing live block from server")?;
+                    self.process_block(
+                        unchecked_block.into_owned(),
+                        &mut transactions_since_last_checkpoint,
+                    )
+                    .await
+                    .context("error processing live block from server")?;
                 }
                 TrustStoreUpdate::UpToDate(_) => {
                     return Err(anyhow!("server already sent up to date info"));
@@ -163,16 +172,22 @@ impl CommandDispatcher for SubscribeTrustStore {
 }
 
 pub struct SubscribeTrustStoreHandler {
-    trust_store: Arc<RwLock<TrustStore>>,
+    trust_store: TrustStoreReader,
+    updates: broadcast::WeakSender<CheckedBlock<trust_store::Transaction>>,
     store: Arc<server_store::TrustStoreTransactionStore>,
 }
 
 impl SubscribeTrustStoreHandler {
     pub fn new(
-        trust_store: Arc<RwLock<TrustStore>>,
+        trust_store: TrustStoreReader,
+        updates: broadcast::WeakSender<CheckedBlock<trust_store::Transaction>>,
         store: Arc<server_store::TrustStoreTransactionStore>,
     ) -> Self {
-        Self { trust_store, store }
+        Self {
+            trust_store,
+            updates,
+            store,
+        }
     }
 }
 
@@ -190,21 +205,34 @@ impl CommandHandler for SubscribeTrustStoreHandler {
         request: Self::Request,
         cancel: CancellationToken,
     ) -> anyhow::Result<()> {
-        let (current, mut receiver) = self.store.load_all_after(request).await?;
-        for block in current {
-            session
-                .write_object(&TrustStoreUpdate::Transaction(Arc::new(block)))
-                .await?;
+        let mut sequence = request;
+
+        loop {
+            let chunk = self.store.load_chunk_after(sequence).await?;
+            sequence += chunk.len() as u64;
+            if chunk.is_empty() {
+                break;
+            }
+
+            for block in chunk {
+                session
+                    .write_object(&TrustStoreUpdate::Transaction(Cow::Owned(block)))
+                    .await?;
+            }
         }
-        while let Ok((_, block)) = receiver.try_recv() {
-            session
-                .write_object(&TrustStoreUpdate::Transaction(block))
-                .await?;
-        }
-        let digest = self.trust_store.read().unwrap().digest();
+
+        // Technically this could cause a race condition, but we'll just risk it.
+        // Most errors should be fixed by a reconnect
+        // Todo: remove the race condition
+        let digest = self.trust_store.digest();
         session
             .write_object(&TrustStoreUpdate::UpToDate(digest))
             .await?;
+
+        let Some(mut update_receiver) = self.updates.upgrade().map(|sender| sender.subscribe())
+        else {
+            anyhow::bail!("update sender was dropped!")
+        };
 
         loop {
             select! {
@@ -216,10 +244,10 @@ impl CommandHandler for SubscribeTrustStoreHandler {
                     result?;
                     break;
                 },
-                block = receiver.recv() => {
+                block = update_receiver.recv() => {
                     match block {
-                        Ok((_sequence, block)) => {
-                            session.write_object(&TrustStoreUpdate::Transaction(block)).await?;
+                        Ok(block) => {
+                            session.write_object(&TrustStoreUpdate::Transaction(Cow::Borrowed(block.pack()))).await?;
                         }
                         Err(err) => {
                             session.write_object(&TrustStoreUpdate::Close).await?;

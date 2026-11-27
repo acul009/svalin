@@ -1,12 +1,11 @@
-use std::sync::{Arc, RwLock};
+use std::sync::Arc;
 
-use crate::store::server_store::{self, MessageStore};
+use crate::store::server_store::MessageStore;
 use anyhow::anyhow;
 use async_trait::async_trait;
 use dashmap::DashMap;
 use svalin_pki::{
     Certificate, CertificateType, SpkiHash, mls::transport_types::MessageToMemberTransport,
-    trust_store::TrustStore,
 };
 use svalin_rpc::rpc::{
     command::handler::CommandHandler, peer::Peer, server::RpcServer, session::Session,
@@ -18,21 +17,11 @@ use crate::message_streaming::{MessageFromClient, MessageToClient, server::MlsMe
 
 pub struct MessageHandler {
     mls_handler: Arc<MlsMessageHandler>,
-    transaction_store: Arc<server_store::TrustStoreTransactionStore>,
-    trust_store: Arc<RwLock<TrustStore>>,
 }
 
 impl MessageHandler {
-    pub fn new(
-        mls_handler: Arc<MlsMessageHandler>,
-        transaction_store: Arc<server_store::TrustStoreTransactionStore>,
-        trust_store: Arc<RwLock<TrustStore>>,
-    ) -> Self {
-        Self {
-            mls_handler,
-            transaction_store,
-            trust_store,
-        }
+    pub fn new(mls_handler: Arc<MlsMessageHandler>) -> Self {
+        Self { mls_handler }
     }
 
     async fn handle(
@@ -43,15 +32,6 @@ impl MessageHandler {
         match message {
             MessageFromClient::Mls(mls) => {
                 self.mls_handler.handle(session, mls).await.map(|_| false)
-            }
-            MessageFromClient::TrustStore(block) => {
-                let block = self.trust_store.write().unwrap().check(block)?;
-                self.transaction_store
-                    .add_and_broadcast(block.clone())
-                    .await?;
-                self.trust_store.write().unwrap().apply(block);
-
-                Ok(false)
             }
             MessageFromClient::Goodbye => Ok(true),
         }

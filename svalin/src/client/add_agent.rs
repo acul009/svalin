@@ -1,4 +1,4 @@
-use crate::{message_streaming::MessageFromClient, shared::join_agent::accept_handler::AcceptJoin};
+use crate::shared::join_agent::accept_handler::AcceptJoin;
 
 use super::Client;
 
@@ -26,23 +26,7 @@ impl Client {
         Ok(certificate)
     }
 
-    pub(crate) async fn add_cert_to_trust_store(
-        &self,
-        cert: Certificate,
-    ) -> Result<(), AddToTrustStoreError> {
-        let block = self
-            .trust_store
-            .write()
-            .unwrap()
-            .add(cert, &self.user_credential)?;
-        self.message_sender
-            .send_with_feedback(MessageFromClient::TrustStore(block.pack().clone()))
-            .await
-            .map_err(|_| AddToTrustStoreError::UploadToServerError)?;
-        self.store.transaction_store().add(&block).await?;
-        self.trust_store.write().unwrap().apply(block);
-        Ok(())
-    }
+
 }
 
 #[derive(Debug, thiserror::Error)]

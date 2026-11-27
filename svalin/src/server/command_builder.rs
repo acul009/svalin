@@ -26,7 +26,7 @@ use crate::{
         login::LoginHandler,
         public_server_status::{PublicStatus, PublicStatusHandler},
         update_mls::UpdateMlsHandler,
-        update_trust_store::UpdateTrustStoreHandler,
+        subscribe_trust_store::SubscribeTrustStoreHandler,
     },
 };
 
@@ -65,11 +65,7 @@ impl RpcCommandBuilder for SvalinCommandBuilder {
         let agent_message_handler = with_agent::MessageHandler {
             mls_handler: mls_handler.clone(),
         };
-        let client_message_handler = with_client::MessageHandler::new(
-            mls_handler,
-            self.store.trust_store_transactions.clone(),
-            self.trust_store.clone(),
-        );
+        let client_message_handler = with_client::MessageHandler::new(mls_handler);
 
         commands
             .chain()
@@ -112,7 +108,7 @@ impl RpcCommandBuilder for SvalinCommandBuilder {
             .add(client_message_handler)
             .add(agent_sender)
             .add(client_sender)
-            .add(UpdateTrustStoreHandler::new(
+            .add(SubscribeTrustStoreHandler::new(
                 self.trust_store,
                 self.store.trust_store_transactions.clone(),
             ));
