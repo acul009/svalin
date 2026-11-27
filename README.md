@@ -20,6 +20,16 @@
 >
 > I'll bring it up to date once I'm gearing up to get the first testers, which is probably going to be a while still.
 
+## Known security problems
+
+Cryptographic applications are hard to get right.
+
+And especially when you're as stubborn as me and want to make this as secure as possible,
+there are bound be be a lot of pitfalls.
+
+I'm collecting any known or potential security problems in the concepts folder [security_issues.md](concepts/security_issues.md)
+
+If you find anything else, feel free to contact me via the github disclosure, via email or just create an issue.
 
 ## What is this ?
 

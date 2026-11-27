@@ -171,3 +171,17 @@ The current certificates are DER-encoded, which supplies internal length informa
 ### Intended fix
 
 Use a reviewed multi-input hashing construction, such as SequenceHash with SHA-2, and explicitly distinguish the trust-store state domain, root certificate, and ordered certificate sequence. Preserve deterministic ordering and add tests for field and sequence boundaries. Changing this construction changes trust-store digests and requires a compatibility strategy for existing peers.
+
+## SEC-013: Server can acknowledge a trust-store submission without committing it
+
+**Status:** Open; design risk in the planned submission RPC; exploit not demonstrated.
+
+**Affected flow:** Client trust-store submission and reconciliation with [`SubscribeTrustStore`](../svalin/src/shared/commands/subscribe_trust_store.rs).
+
+If the client relies exclusively on the subscriber to apply its submitted block, a compromised server can report acceptance without persisting or broadcasting that block. The submitting client could then report success while retaining its previous trust state. An acceptance response alone is not proof of commitment or distribution.
+
+### Intended fix
+
+The client must persist and apply the accepted, locally validated block to its own trust store rather than depend on the server echoing it through the subscriber. Coordinate submission completion with subscription processing so the block is applied exactly once, and recognize an identical subscriber echo as a duplicate. A conflicting block at the same sequence must be treated as a desynchronization or fork, not silently ignored.
+
+Local application protects the submitting client's state; it does not prove server persistence or delivery to other peers. Independent peer comparison remains necessary to detect inconsistent histories as described in SEC-002.
