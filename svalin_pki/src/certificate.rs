@@ -390,8 +390,8 @@ impl UnverifiedCertificate {
             .signature()
             .as_bytes()
             .ok_or(SignatureVerificationError::InvalidSignature)?;
-        ring::signature::UnparsedPublicKey::new(&ring::signature::ED25519, issuer.public_key())
-            .verify(&cert.tbs_certificate().to_der()?, signature)
+        issuer
+            .verify_bytes(&cert.tbs_certificate().to_der()?, signature)
             .map_err(|_| SignatureVerificationError::InvalidSignature)?;
         self.check_validity_at(time)?;
 
@@ -466,6 +466,16 @@ impl CertificateData {
 }
 
 impl Certificate {
+    pub(crate) fn verify_bytes(
+        &self,
+        message: &[u8],
+        signature: &[u8],
+    ) -> Result<(), ed25519_dalek::SignatureError> {
+        let public_key = ed25519_dalek::VerifyingKey::try_from(self.public_key())?;
+        let signature = ed25519_dalek::Signature::from_slice(signature)?;
+        public_key.verify_strict(message, &signature)
+    }
+
     pub fn as_unverified(&self) -> &UnverifiedCertificate {
         &self.0
     }

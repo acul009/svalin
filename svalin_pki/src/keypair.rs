@@ -9,7 +9,6 @@ use ed25519_dalek::{
     SigningKey, VerifyingKey,
     pkcs8::{DecodePrivateKey, EncodePrivateKey, EncodePublicKey},
 };
-use ring::signature::Ed25519KeyPair;
 use serde::{Deserialize, Serialize};
 use zeroize::{Zeroize, ZeroizeOnDrop};
 
@@ -19,15 +18,12 @@ pub enum DecodeKeypairError {
     DecryptError(#[from] crate::encrypt::DecryptError),
     #[error("error decoding credentials: {0}")]
     DecodeError(#[from] rmp_serde::decode::Error),
-    #[error("error detecting key encoding")]
-    DetectEncodingError,
     #[error("error parsing keypair: {0}")]
     ParseKeypairError(#[from] ed25519_dalek::pkcs8::Error),
 }
 
 pub struct KeyPair {
     keypair: SigningKey,
-    sign_keypair: Ed25519KeyPair,
 }
 
 impl Debug for KeyPair {
@@ -40,12 +36,7 @@ impl KeyPair {
     pub fn generate() -> Self {
         let seed = zeroize::Zeroizing::new(rand::random());
         let keypair = SigningKey::from_bytes(&seed);
-        let sign_keypair = Ed25519KeyPair::from_seed_unchecked(&seed[..]).unwrap();
-
-        Self {
-            keypair,
-            sign_keypair,
-        }
+        Self { keypair }
     }
 
     pub fn export_public_key(&self) -> ExportedPublicKey {
@@ -83,25 +74,15 @@ impl KeyPair {
         let keypair = match saved.alg {
             Algorithm::PkcsEd25519 => SigningKey::from_pkcs8_der(&saved.der)?,
         };
-        let sign_keypair = Ed25519KeyPair::from_pkcs8(&saved.der)
-            .map_err(|_| DecodeKeypairError::DetectEncodingError)?;
-
-        Ok(Self {
-            keypair,
-            sign_keypair,
-        })
+        Ok(Self { keypair })
     }
 
-    pub(crate) fn certificate_keypair(&self) -> &SigningKey {
+    pub(crate) fn signing_keypair(&self) -> &SigningKey {
         &self.keypair
     }
 
     fn pkcs8(&self) -> Vec<u8> {
         self.keypair.to_pkcs8_der().unwrap().as_bytes().to_vec()
-    }
-
-    pub(crate) fn signing_keypair(&self) -> &Ed25519KeyPair {
-        &self.sign_keypair
     }
 
     pub fn rustls_private_key(&self) -> rustls::pki_types::PrivateKeyDer<'static> {

@@ -318,6 +318,6 @@ pub(crate) fn issue_certificate(
     );
     let serial = SerialNumber::generate(&mut rand::rng());
     let cert = CertificateBuilder::new(profile, serial, validity, spki)?
-        .build::<_, ed25519_dalek::Signature>(signer.certificate_keypair())?;
+        .build::<_, ed25519_dalek::Signature>(signer.signing_keypair())?;
     Ok(UnverifiedCertificate::from_der(cert.to_der()?)?)
 }

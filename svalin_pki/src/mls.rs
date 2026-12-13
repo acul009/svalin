@@ -1,3 +1,4 @@
+use ed25519_dalek::Signer;
 use openmls::prelude::CredentialType;
 use openmls_traits::signatures::SignerError;
 
@@ -33,7 +34,7 @@ impl openmls_traits::signatures::Signer for Credential {
             .keypair()
             .signing_keypair()
             .sign(payload)
-            .as_ref()
+            .to_bytes()
             .to_vec())
     }
 

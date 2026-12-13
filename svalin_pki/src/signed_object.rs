@@ -1,5 +1,6 @@
 use std::{marker::PhantomData, ops::Deref};
 
+use ed25519_dalek::Signer;
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use structured_digest::prelude::*;
 
@@ -10,15 +11,9 @@ pub enum SignedObjectError {
     #[error("failed to verify signer certificate")]
     CertificateVerification(#[from] crate::VerifyError),
     #[error("failed to verify signature of signed object")]
-    SignatureVerification(ring::error::Unspecified),
+    SignatureVerification(#[from] ed25519_dalek::SignatureError),
     #[error("failed to deserialize signed object")]
     Deserialize(#[from] rmp_serde::decode::Error),
-}
-
-impl From<ring::error::Unspecified> for SignedObjectError {
-    fn from(error: ring::error::Unspecified) -> Self {
-        Self::SignatureVerification(error)
-    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -48,7 +43,7 @@ where
             rmp_serde::to_vec_named(object).expect("object should not fail serialization");
 
         let signature = credentials.keypair().signing_keypair().sign(&payload);
-        let signature = signature.as_ref().to_vec();
+        let signature = signature.to_bytes().to_vec();
 
         Self {
             payload,
@@ -82,9 +77,7 @@ where
         self,
         signer: Certificate,
     ) -> Result<VerifiedObject<T>, SignedObjectError> {
-        let public_key =
-            ring::signature::UnparsedPublicKey::new(&ring::signature::ED25519, signer.public_key());
-        public_key.verify(&self.payload, &self.signature)?;
+        signer.verify_bytes(&self.payload, &self.signature)?;
 
         let object = rmp_serde::from_slice(&self.payload)?;
 
