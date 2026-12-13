@@ -3,6 +3,7 @@ use argon2::{Argon2, Params, password_hash::phc::ParamsString};
 use rand::RngExt;
 use secrecy::{ExposeSecret, SecretBox, SecretSlice};
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha512_256};
 use thiserror::Error;
 use zeroize::Zeroize;
 
@@ -122,9 +123,7 @@ impl ArgonParams {
     }
 
     fn fake_salt(seed: &[u8]) -> Vec<u8> {
-        let hash = ring::digest::digest(&ring::digest::SHA512_256, seed);
-
-        hash.as_ref().to_vec()
+        Sha512_256::digest(seed).to_vec()
     }
 
     pub fn strong() -> Self {

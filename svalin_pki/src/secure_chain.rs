@@ -1,6 +1,6 @@
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
-use sha2::Sha512_256;
+use sha2::{Digest, Sha512_256};
 use structured_digest::prelude::*;
 
 use crate::signed_object::{SignedObject, SignedObjectError, VerifiedObject};
@@ -353,11 +353,7 @@ pub type UncheckedBlock<T> = SignedObject<BlockData<T>>;
 impl<T: Serialize> UncheckedBlock<T> {
     fn digest(&self) -> BlockDigest {
         let serialized = rmp_serde::to_vec(&self).expect("serialization should not fail");
-        let mut ctx = ring::digest::Context::new(&ring::digest::SHA512_256);
-        ctx.update(&serialized);
-        let digest = ctx.finish();
-
-        BlockDigest(digest.as_ref().try_into().expect("Hash size is known"))
+        BlockDigest(Sha512_256::digest(&serialized).into())
     }
 }
 

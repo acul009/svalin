@@ -10,6 +10,7 @@ use openmls::prelude::tls_codec::{self, TlsDeserialize, TlsSerialize, TlsSize};
 use rustls::pki_types::CertificateDer;
 use serde::de::Visitor;
 use serde::{Deserialize, Serialize, de};
+use sha2::{Digest, Sha512_256};
 use thiserror::Error;
 use time::Duration;
 use x509_cert::{
@@ -363,9 +364,7 @@ impl UnverifiedCertificate {
     }
 
     pub(crate) fn compute_spki_hash(spki_der: &[u8]) -> SpkiHash {
-        let raw_identifier = ring::digest::digest(&ring::digest::SHA512_256, spki_der);
-        let slice = raw_identifier.as_ref();
-        SpkiHash(slice.try_into().unwrap())
+        SpkiHash(Sha512_256::digest(spki_der).into())
     }
 
     /// Verify the signature of the current certificate using the given issue certificate

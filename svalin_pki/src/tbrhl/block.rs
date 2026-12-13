@@ -2,6 +2,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use anyhow::{anyhow, Result};
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha512_256};
 
 use crate::{signed_object::SignedObject, tbrhl::BLOCK_HASH_SIZE, Certificate, PermCredentials};
 
@@ -86,8 +87,8 @@ where
         to_hash.extend_from_slice(transaction.hash()?.as_ref());
         to_hash.extend_from_slice(previous_hash.as_ref());
 
-        let hash = ring::digest::digest(&ring::digest::SHA512_256, &to_hash);
-        let hash: BlockHash = hash.as_ref()[0..BLOCK_HASH_SIZE].try_into()?;
+        let hash = Sha512_256::digest(&to_hash);
+        let hash: BlockHash = hash[..BLOCK_HASH_SIZE].try_into()?;
 
         Ok(hash)
     }
