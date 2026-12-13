@@ -5,10 +5,12 @@ use crate::{
     encrypt::{EncryptedObject, EncryptionKey},
 };
 use anyhow::Result;
-use rcgen::{PublicKeyData, SignatureAlgorithm};
+use ed25519_dalek::{
+    SigningKey, VerifyingKey,
+    pkcs8::{DecodePrivateKey, EncodePrivateKey, EncodePublicKey},
+};
 use ring::signature::Ed25519KeyPair;
 use serde::{Deserialize, Serialize};
-use x509_parser::nom::AsBytes;
 use zeroize::{Zeroize, ZeroizeOnDrop};
 
 #[derive(Debug, thiserror::Error)]
@@ -20,11 +22,11 @@ pub enum DecodeKeypairError {
     #[error("error detecting key encoding")]
     DetectEncodingError,
     #[error("error parsing keypair: {0}")]
-    ParseKeypairError(rcgen::Error),
+    ParseKeypairError(#[from] ed25519_dalek::pkcs8::Error),
 }
 
 pub struct KeyPair {
-    keypair: rcgen::KeyPair,
+    keypair: SigningKey,
     sign_keypair: Ed25519KeyPair,
 }
 
@@ -36,8 +38,9 @@ impl Debug for KeyPair {
 
 impl KeyPair {
     pub fn generate() -> Self {
-        let keypair = rcgen::KeyPair::generate_for(&rcgen::PKCS_ED25519).unwrap();
-        let sign_keypair = Ed25519KeyPair::from_pkcs8(keypair.serialized_der()).unwrap();
+        let seed = zeroize::Zeroizing::new(rand::random());
+        let keypair = SigningKey::from_bytes(&seed);
+        let sign_keypair = Ed25519KeyPair::from_seed_unchecked(&seed[..]).unwrap();
 
         Self {
             keypair,
@@ -47,8 +50,8 @@ impl KeyPair {
 
     pub fn export_public_key(&self) -> ExportedPublicKey {
         ExportedPublicKey {
-            der: self.keypair.der_bytes().to_vec(),
-            alg: Algorithm::from_rcgen(self.keypair.algorithm()),
+            der: self.keypair.verifying_key().as_bytes().to_vec(),
+            alg: Algorithm::PkcsEd25519,
         }
     }
 
@@ -64,8 +67,8 @@ impl KeyPair {
         encryption_key: &EncryptionKey,
     ) -> Result<EncryptedObject<SavedKeypair>, EncryptError> {
         let saved = SavedKeypair {
-            der: self.keypair.serialize_der(),
-            alg: Algorithm::from_rcgen(self.keypair.algorithm()),
+            der: self.pkcs8(),
+            alg: Algorithm::PkcsEd25519,
         };
 
         EncryptedObject::encrypt(&saved, encryption_key)
@@ -77,17 +80,11 @@ impl KeyPair {
     ) -> Result<Self, DecodeKeypairError> {
         let saved = ciphertext.decrypt(encryption_key)?;
 
-        let keypair = rcgen::KeyPair::from_der_and_sign_algo(
-            &saved
-                .der
-                .as_bytes()
-                .try_into()
-                .map_err(|_err| DecodeKeypairError::DetectEncodingError)?,
-            saved.alg.as_rcgen(),
-        )
-        .map_err(DecodeKeypairError::ParseKeypairError)?;
-
-        let sign_keypair = Ed25519KeyPair::from_pkcs8(keypair.serialized_der()).unwrap();
+        let keypair = match saved.alg {
+            Algorithm::PkcsEd25519 => SigningKey::from_pkcs8_der(&saved.der)?,
+        };
+        let sign_keypair = Ed25519KeyPair::from_pkcs8(&saved.der)
+            .map_err(|_| DecodeKeypairError::DetectEncodingError)?;
 
         Ok(Self {
             keypair,
@@ -95,14 +92,12 @@ impl KeyPair {
         })
     }
 
-    pub(crate) fn rcgen(&self) -> &rcgen::KeyPair {
+    pub(crate) fn certificate_keypair(&self) -> &SigningKey {
         &self.keypair
     }
 
-    pub(crate) fn rcgen_clone(&self) -> rcgen::KeyPair {
-        let der = self.keypair.serialized_der().try_into().unwrap();
-        rcgen::KeyPair::from_der_and_sign_algo(&der, self.keypair.algorithm())
-            .expect("current value is valid, so new one should be too")
+    fn pkcs8(&self) -> Vec<u8> {
+        self.keypair.to_pkcs8_der().unwrap().as_bytes().to_vec()
     }
 
     pub(crate) fn signing_keypair(&self) -> &Ed25519KeyPair {
@@ -110,8 +105,7 @@ impl KeyPair {
     }
 
     pub fn rustls_private_key(&self) -> rustls::pki_types::PrivateKeyDer<'static> {
-        rustls::pki_types::PrivateKeyDer::try_from(self.keypair.serialized_der().to_owned())
-            .unwrap()
+        rustls::pki_types::PrivatePkcs8KeyDer::from(self.pkcs8()).into()
     }
 }
 
@@ -119,22 +113,6 @@ impl KeyPair {
 enum Algorithm {
     #[default]
     PkcsEd25519,
-}
-
-impl Algorithm {
-    pub fn as_rcgen(&self) -> &'static SignatureAlgorithm {
-        match self {
-            Algorithm::PkcsEd25519 => &rcgen::PKCS_ED25519,
-        }
-    }
-
-    pub fn from_rcgen(alg: &'static SignatureAlgorithm) -> Self {
-        if &rcgen::PKCS_ED25519 == alg {
-            Self::PkcsEd25519
-        } else {
-            panic!("Algorithm not supported")
-        }
-    }
 }
 
 #[derive(Serialize, Deserialize, ZeroizeOnDrop)]
@@ -149,13 +127,15 @@ pub struct ExportedPublicKey {
     alg: Algorithm,
 }
 
-impl PublicKeyData for ExportedPublicKey {
-    fn der_bytes(&self) -> &[u8] {
-        &self.der
-    }
-
-    fn algorithm(&self) -> &'static SignatureAlgorithm {
-        self.alg.as_rcgen()
+impl ExportedPublicKey {
+    pub(crate) fn subject_public_key_info(&self) -> Result<Vec<u8>, crate::CreateCertificateError> {
+        let key = match self.alg {
+            Algorithm::PkcsEd25519 => VerifyingKey::try_from(self.der.as_slice())?,
+        };
+        Ok(key
+            .to_public_key_der()
+            .map_err(x509_cert::builder::Error::from)?
+            .to_vec())
     }
 }
 

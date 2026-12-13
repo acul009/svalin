@@ -1,30 +1,18 @@
 #[test]
 fn malformed_issuer_is_rejected_without_panicking() {
-    use crate::{CertificateType, KeyPair, UnverifiedCertificate};
-    use rcgen::PublicKeyData;
-    let key = KeyPair::generate();
-    let mut params = rcgen::CertificateParams::default();
-    params.not_before = time::OffsetDateTime::now_utc();
-    params.not_after = params.not_before + CertificateType::Agent.validity_duration();
-    params.distinguished_name.push(
-        rcgen::DnType::OrganizationalUnitName,
-        CertificateType::Agent.to_string(),
-    );
-    params.distinguished_name.push(
-        rcgen::DnType::CommonName,
-        UnverifiedCertificate::compute_spki_hash(
-            &key.export_public_key().subject_public_key_info(),
-        )
-        .to_string(),
-    );
-    let mut issuer_params = rcgen::CertificateParams::default();
-    issuer_params
-        .distinguished_name
-        .push(rcgen::DnType::CommonName, format!("a€{}", "a".repeat(60)));
-    let issuer_key = KeyPair::generate();
-    let issuer = rcgen::Issuer::new(issuer_params, issuer_key.rcgen());
-    let cert = params.signed_by(key.rcgen(), &issuer).unwrap();
-    let result = std::panic::catch_unwind(|| UnverifiedCertificate::from_der(cert.der().to_vec()));
+    use crate::{Credential, KeyPair, UnverifiedCertificate};
+    let root = Credential::generate_root().unwrap();
+    let cert = root
+        .create_agent_certificate_for_key(&KeyPair::generate().export_public_key())
+        .unwrap();
+    let mut der = cert.as_der().to_vec();
+    let issuer = root.certificate().spki_hash().to_string();
+    let offset = der
+        .windows(issuer.len())
+        .position(|w| w == issuer.as_bytes())
+        .unwrap();
+    der[offset..offset + 4].copy_from_slice("a€".as_bytes());
+    let result = std::panic::catch_unwind(|| UnverifiedCertificate::from_der(der));
     assert!(result.is_ok(), "untrusted certificate input must not panic");
     assert!(
         matches!(
@@ -33,4 +21,43 @@ fn malformed_issuer_is_rejected_without_panicking() {
         ),
         "malformed issuer must be rejected"
     );
+}
+
+#[test]
+fn rejects_trailing_data_and_tampered_signature() {
+    use crate::{Credential, KeyPair, UnverifiedCertificate, get_current_timestamp};
+    let root = Credential::generate_root().unwrap();
+    let cert = root
+        .create_agent_certificate_for_key(&KeyPair::generate().export_public_key())
+        .unwrap();
+    let mut der = cert.as_der().to_vec();
+    der.push(0);
+    assert!(UnverifiedCertificate::from_der(der.clone()).is_err());
+    der.pop();
+    *der.last_mut().unwrap() ^= 1;
+    let tampered = UnverifiedCertificate::from_der(der).unwrap();
+    assert!(matches!(
+        tampered.verify_signature(root.certificate(), get_current_timestamp()),
+        Err(crate::SignatureVerificationError::InvalidSignature)
+    ));
+}
+
+#[test]
+fn rustls_accepts_temporary_and_issued_credentials() {
+    let root = crate::Credential::generate_root().unwrap();
+    let key = crate::KeyPair::generate();
+    let cert = root
+        .create_server_certificate_for_key(&key.export_public_key())
+        .unwrap();
+    let server = key.upgrade(cert.to_unverified()).unwrap();
+    for credential in [crate::Credential::generate_temporary().unwrap(), server] {
+        rustls::sign::CertifiedKey::from_der(
+            vec![credential.certificate().as_der().to_vec().into()],
+            credential.keypair().rustls_private_key(),
+            &rustls::crypto::ring::default_provider(),
+        )
+        .unwrap()
+        .keys_match()
+        .unwrap();
+    }
 }

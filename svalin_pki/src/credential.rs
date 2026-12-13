@@ -9,8 +9,22 @@ use crate::{
     get_certificate_timestamp,
     keypair::{DecodeKeypairError, ExportedPublicKey, SavedKeypair},
 };
-use rcgen::{Issuer, PublicKeyData};
 use serde::{Deserialize, Serialize};
+use x509_cert::{
+    SubjectPublicKeyInfo, TbsCertificate,
+    builder::{self, Builder, CertificateBuilder, profile::BuilderProfile},
+    der::{self, Decode, Encode, asn1::OctetString},
+    ext::{
+        Extension, ToExtension,
+        pkix::{
+            AuthorityKeyIdentifier, BasicConstraints, KeyUsage, KeyUsages, SubjectKeyIdentifier,
+        },
+    },
+    name::Name,
+    serial_number::SerialNumber,
+    spki::SubjectPublicKeyInfoRef,
+    time::{Time, Validity},
+};
 
 #[derive(Debug)]
 struct CredentialData {
@@ -63,8 +77,6 @@ impl EncryptedCredential {
 
 #[derive(Debug, thiserror::Error)]
 pub enum CreateCredentialsError {
-    #[error("error self-signing certificate: {0}")]
-    SelfSignError(rcgen::Error),
     #[error("error creating certificate: {0}")]
     CreateCertificateError(#[from] CreateCertificateError),
     #[error("the given certificates spki hash does not match the keypair")]
@@ -74,11 +86,13 @@ pub enum CreateCredentialsError {
 #[derive(Debug, thiserror::Error)]
 pub enum CreateCertificateError {
     #[error("error signing certificate: {0}")]
-    SignCertificateError(rcgen::Error),
+    SignCertificateError(#[from] builder::Error),
+    #[error("invalid public key: {0}")]
+    InvalidKey(#[from] ed25519_dalek::SignatureError),
+    #[error("certificate encoding failed: {0}")]
+    Encoding(#[from] der::Error),
     #[error("error parsing certificate: {0}")]
     CertificateParseError(#[from] CertificateParseError),
-    #[error("error while creating issuer from credential: {0}")]
-    IssuerCreateError(rcgen::Error),
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -99,7 +113,7 @@ impl Credential {
         certificate: UnverifiedCertificate,
     ) -> Result<Self, CreateCredentialsError> {
         let keypair_spki_hash = UnverifiedCertificate::compute_spki_hash(
-            &keypair.export_public_key().subject_public_key_info(),
+            &keypair.export_public_key().subject_public_key_info()?,
         );
 
         if &keypair_spki_hash != certificate.spki_hash() {
@@ -117,33 +131,9 @@ impl Credential {
     /// Generates a new temporary certificate - these are only valid for 60 seconds
     pub fn generate_temporary() -> Result<Self, CreateCredentialsError> {
         let cert_type = CertificateType::Temporary;
-        let mut temp_parameters = rcgen::CertificateParams::default();
-        temp_parameters.not_before = get_certificate_timestamp();
-        temp_parameters.not_after = temp_parameters
-            .not_before
-            .saturating_add(cert_type.validity_duration());
-
-        temp_parameters.is_ca = rcgen::IsCa::NoCa;
-
-        temp_parameters.key_usages = vec![];
-
         let keypair = KeyPair::generate();
 
-        let spki_hash = UnverifiedCertificate::compute_spki_hash(
-            &keypair.export_public_key().subject_public_key_info(),
-        );
-        let mut dn = rcgen::DistinguishedName::new();
-        dn.push(rcgen::DnType::OrganizationalUnitName, cert_type.to_string());
-        dn.push(rcgen::DnType::CommonName, spki_hash.to_string());
-
-        temp_parameters.distinguished_name = dn;
-
-        let certificate = temp_parameters
-            .self_signed(keypair.rcgen())
-            .map_err(CreateCredentialsError::SelfSignError)?;
-
-        let certificate = UnverifiedCertificate::from_der(certificate.der().to_vec())
-            .map_err(CreateCertificateError::CertificateParseError)?;
+        let certificate = self_signed(&keypair, cert_type)?;
 
         let temp = Self::new(keypair, certificate)?;
 
@@ -152,52 +142,18 @@ impl Credential {
 
     /// Generates a new root certificate with 10 year lifetime and options tuned for svalin
     pub fn generate_root() -> Result<Self, CreateCredentialsError> {
-        let mut root_parameters = rcgen::CertificateParams::default();
-        root_parameters.not_before = get_certificate_timestamp();
-        root_parameters.not_after = root_parameters
-            .not_before
-            .saturating_add(CertificateType::Root.validity_duration());
-
-        root_parameters.is_ca = rcgen::IsCa::Ca(rcgen::BasicConstraints::Unconstrained);
-
-        root_parameters.key_usages = vec![
-            rcgen::KeyUsagePurpose::DigitalSignature,
-            rcgen::KeyUsagePurpose::KeyCertSign,
-            // I'm unsure if I should set this, as certificate revocation does not use one of the official revocation methods
-            // rcgen::KeyUsagePurpose::CrlSign,
-        ];
-
         let keypair = KeyPair::generate();
 
-        let spki_hash = UnverifiedCertificate::compute_spki_hash(
-            &keypair.export_public_key().subject_public_key_info(),
-        );
-        let mut dn = rcgen::DistinguishedName::new();
-        dn.push(
-            rcgen::DnType::OrganizationalUnitName,
-            CertificateType::Root.to_string(),
-        );
-        dn.push(rcgen::DnType::CommonName, spki_hash.to_string());
-
-        root_parameters.distinguished_name = dn;
-
-        let certificate = root_parameters
-            .self_signed(keypair.rcgen())
-            .map_err(CreateCredentialsError::SelfSignError)?;
-
-        let certificate = UnverifiedCertificate::from_der(certificate.der().to_vec())
-            .map_err(CreateCertificateError::CertificateParseError)?;
+        let certificate = self_signed(&keypair, CertificateType::Root)?;
 
         let root = Self::new(keypair, certificate)?;
 
         Ok(root)
     }
 
-    fn issuer<'a>(&'a self) -> Result<Issuer<'a, rcgen::KeyPair>, rcgen::Error> {
-        Issuer::from_ca_cert_der(
-            &self.data.certificate.as_der().into(),
-            self.data.keypair.rcgen_clone(),
-        )
+    pub(crate) fn issuer(&self) -> der::Result<Name> {
+        let issuer = x509_cert::Certificate::from_der(self.data.certificate.as_der())?;
+        Ok(issuer.tbs_certificate().subject().clone())
     }
 
     fn create_certificate_for_key(
@@ -205,42 +161,13 @@ impl Credential {
         public_key: &ExportedPublicKey,
         certificate_type: CertificateType,
     ) -> Result<UnverifiedCertificate, CreateCertificateError> {
-        let mut leaf_parameters = rcgen::CertificateParams::default();
-        leaf_parameters.not_before = get_certificate_timestamp();
-        leaf_parameters.not_after = leaf_parameters
-            .not_before
-            .saturating_add(certificate_type.validity_duration());
-
-        leaf_parameters.is_ca = match certificate_type.should_be_ca() {
-            true => rcgen::IsCa::Ca(rcgen::BasicConstraints::Unconstrained),
-            false => rcgen::IsCa::NoCa,
-        };
-
-        leaf_parameters.key_usages = vec![rcgen::KeyUsagePurpose::DigitalSignature];
-
-        leaf_parameters.use_authority_key_identifier_extension = true;
-        leaf_parameters.key_identifier_method = rcgen::KeyIdMethod::Sha256;
-
-        let spki_hash =
-            UnverifiedCertificate::compute_spki_hash(&public_key.subject_public_key_info());
-        let mut dn = rcgen::DistinguishedName::new();
-        dn.push(
-            rcgen::DnType::OrganizationalUnitName,
-            certificate_type.to_string(),
-        );
-        dn.push(rcgen::DnType::CommonName, spki_hash.to_string());
-        leaf_parameters.distinguished_name = dn;
-
-        let certificate = leaf_parameters
-            .signed_by(
-                public_key,
-                &self
-                    .issuer()
-                    .map_err(CreateCertificateError::IssuerCreateError)?,
-            )
-            .map_err(CreateCertificateError::SignCertificateError)?;
-
-        let leaf = UnverifiedCertificate::from_der(certificate.der().to_vec())?;
+        let leaf = issue_certificate(
+            public_key,
+            certificate_type,
+            get_certificate_timestamp(),
+            self.keypair(),
+            Some(self.issuer()?),
+        )?;
 
         Ok(leaf)
     }
@@ -296,4 +223,101 @@ impl Credential {
     pub fn keypair(&self) -> &KeyPair {
         &self.data.keypair
     }
+}
+
+struct SvalinProfile {
+    certificate_type: CertificateType,
+    subject: Name,
+    issuer: Option<Name>,
+}
+
+impl BuilderProfile for SvalinProfile {
+    fn get_subject(&self) -> Name {
+        self.subject.clone()
+    }
+
+    fn get_issuer(&self, subject: &Name) -> Name {
+        self.issuer.as_ref().unwrap_or(subject).clone()
+    }
+
+    fn build_extensions(
+        &self,
+        subject: SubjectPublicKeyInfoRef<'_>,
+        issuer: SubjectPublicKeyInfoRef<'_>,
+        tbs: &TbsCertificate,
+    ) -> builder::Result<Vec<Extension>> {
+        fn key_id(key: SubjectPublicKeyInfoRef<'_>) -> der::Result<OctetString> {
+            use sha2::{Digest, Sha256};
+            OctetString::new(Sha256::digest(key.to_der()?).to_vec())
+        }
+
+        let mut extensions = Vec::new();
+        let name = tbs.subject();
+        let mut usage = KeyUsages::DigitalSignature.into();
+        if self.certificate_type.should_be_ca() {
+            usage |= KeyUsages::KeyCertSign;
+            extensions.push(
+                BasicConstraints {
+                    ca: true,
+                    path_len_constraint: None,
+                }
+                .to_extension(name, &extensions)?,
+            );
+            extensions
+                .push(SubjectKeyIdentifier(key_id(subject)?).to_extension(name, &extensions)?);
+        }
+        // Keep temporary TLS certificates at v3 too. Without extensions the
+        // builder would emit a v1 certificate.
+        extensions.push(KeyUsage(usage).to_extension(name, &extensions)?);
+        if self.issuer.is_some() {
+            extensions.push(
+                AuthorityKeyIdentifier {
+                    key_identifier: Some(key_id(issuer)?),
+                    ..Default::default()
+                }
+                .to_extension(name, &extensions)?,
+            );
+        }
+        Ok(extensions)
+    }
+}
+
+fn self_signed(
+    keypair: &KeyPair,
+    cert_type: CertificateType,
+) -> Result<UnverifiedCertificate, CreateCertificateError> {
+    issue_certificate(
+        &keypair.export_public_key(),
+        cert_type,
+        get_certificate_timestamp(),
+        keypair,
+        None,
+    )
+}
+
+pub(crate) fn issue_certificate(
+    public_key: &ExportedPublicKey,
+    certificate_type: CertificateType,
+    start: time::OffsetDateTime,
+    signer: &KeyPair,
+    issuer: Option<Name>,
+) -> Result<UnverifiedCertificate, CreateCertificateError> {
+    let spki_der = public_key.subject_public_key_info()?;
+    let spki_hash = UnverifiedCertificate::compute_spki_hash(&spki_der);
+    let spki = SubjectPublicKeyInfo::from_der(&spki_der)?;
+    let profile = SvalinProfile {
+        certificate_type,
+        subject: format!("CN={spki_hash},OU={certificate_type}").parse()?,
+        issuer,
+    };
+    let validity = Validity::new(
+        Time::try_from(std::time::SystemTime::from(start))?,
+        Time::try_from(std::time::SystemTime::from(
+            start + certificate_type.validity_duration(),
+        ))?,
+    );
+    let serial = SerialNumber::generate(&mut rand::rng());
+    let cert = CertificateBuilder::new(profile, serial, validity, spki)?
+        .build::<_, ed25519_dalek::Signature>(signer.certificate_keypair())?;
+    Ok(UnverifiedCertificate::from_der(cert.to_der()?)?)
 }

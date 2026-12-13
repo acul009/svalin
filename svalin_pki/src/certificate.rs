@@ -12,9 +12,12 @@ use serde::de::Visitor;
 use serde::{Deserialize, Serialize, de};
 use thiserror::Error;
 use time::Duration;
-use x509_parser::error::X509Error;
-use x509_parser::prelude::Validity;
-use x509_parser::{certificate::X509Certificate, oid_registry::asn1_rs::FromDer};
+use x509_cert::{
+    Certificate as X509Certificate,
+    der::{self, Decode, Encode},
+    ext::pkix::BasicConstraints,
+    time::Validity,
+};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CertificateType {
@@ -135,10 +138,12 @@ pub enum ValidityError {
 
 #[derive(Error, Debug)]
 pub enum CertificateParseError {
-    #[error("X509 Parser Error: {0}")]
-    X509ParserError(#[from] x509_parser::nom::Err<X509Error>),
     #[error("X509 Error: {0}")]
-    X509Error(#[from] X509Error),
+    X509Error(#[from] der::Error),
+    #[error("invalid Ed25519 algorithm, key or signature encoding")]
+    InvalidEncoding,
+    #[error("certificate DER changed when re-encoded")]
+    NonCanonicalDer,
     #[error("Missing Common Name")]
     MissingCommonName,
     #[error("Missing Organizational Unit")]
@@ -166,9 +171,9 @@ pub enum CertificateParseError {
 #[derive(Error, Debug)]
 pub enum SignatureVerificationError {
     #[error("X509 Parser Error: {0}")]
-    X509ParserError(#[from] x509_parser::nom::Err<X509Error>),
-    #[error("Verification Error: {0}")]
-    X509VerificationError(#[from] X509Error),
+    X509ParserError(#[from] der::Error),
+    #[error("invalid certificate signature")]
+    InvalidSignature,
     #[error("Certificate of type {0} is not allowed to sign certificates of type {1}")]
     InvalidCertificateType(CertificateType, CertificateType),
     #[error("Certificate validity could not be verified: {0}")]
@@ -246,37 +251,54 @@ pub enum UseAsRootError {
 
 impl UnverifiedCertificate {
     pub fn from_der(der: Vec<u8>) -> Result<Self, CertificateParseError> {
-        let (_, cert) = X509Certificate::from_der(der.as_ref())?;
+        let certificate = X509Certificate::from_der(&der)?;
+        let cert = certificate.tbs_certificate();
+        let spki = cert.subject_public_key_info();
+        let algorithm = &spki.algorithm;
 
-        let spki_hash = Self::compute_spki_hash(&cert.public_key().raw.to_vec());
+        // RFC 8410 requires Ed25519 algorithm identifiers to omit parameters.
+        if algorithm.oid != ed25519_dalek::pkcs8::ALGORITHM_OID
+            || algorithm.parameters.is_some()
+            || cert.signature() != algorithm
+            || certificate.signature_algorithm() != algorithm
+            || certificate.signature().as_bytes().map(<[u8]>::len) != Some(64)
+        {
+            return Err(CertificateParseError::InvalidEncoding);
+        }
+
+        // Verification re-encodes the TBSCertificate. Reject inputs that the
+        // decoder normalizes so we verify the exact bytes received.
+        if certificate.to_der()? != der {
+            return Err(CertificateParseError::NonCanonicalDer);
+        }
+
+        let spki_hash = Self::compute_spki_hash(&spki.to_der()?);
 
         let cn = cert
             .subject()
-            .iter_common_name()
-            .next()
-            .ok_or_else(|| CertificateParseError::MissingCommonName)?
-            .as_str()?;
+            .common_name()?
+            .ok_or(CertificateParseError::MissingCommonName)?;
 
         let certificate_type = CertificateType::from_str(
-            cert.subject()
-                .iter_organizational_unit()
-                .next()
-                .ok_or_else(|| CertificateParseError::MissingOrganizationalUnit)?
-                .as_str()?,
+            &cert
+                .subject()
+                .organization_unit()?
+                .ok_or(CertificateParseError::MissingOrganizationalUnit)?
+                .value(),
         )?;
 
-        if spki_hash.to_string().as_str() != cn {
+        if spki_hash.to_string().as_str() != cn.value() {
             return Err(CertificateParseError::SpkiHashMismatch);
         };
 
-        let validity = cert.validity().clone();
+        let validity = *cert.validity();
 
-        if validity.not_before.timestamp() < 0 || validity.not_after.timestamp() < 0 {
-            return Err(CertificateParseError::BrokenValidity);
-        }
-
-        let validity_time = (validity.not_after - validity.not_before)
-            .ok_or_else(|| CertificateParseError::BrokenValidity)?;
+        let validity_time = validity
+            .not_after
+            .to_unix_duration()
+            .checked_sub(validity.not_before.to_unix_duration())
+            .and_then(|duration| Duration::try_from(duration).ok())
+            .ok_or(CertificateParseError::BrokenValidity)?;
 
         let expected_validity = certificate_type.validity_duration();
 
@@ -290,13 +312,12 @@ impl UnverifiedCertificate {
 
         let issuer_str = cert
             .issuer()
-            .iter_common_name()
-            .next()
-            .ok_or_else(|| CertificateParseError::MissingCommonName)?
-            .as_str()?;
+            .common_name()?
+            .ok_or(CertificateParseError::IssuerMissingCommonName)?;
+        let issuer_str = issuer_str.value();
 
         let mut issuer_data = [0u8; 32];
-        hex::decode_to_slice(issuer_str, &mut issuer_data)
+        hex::decode_to_slice(issuer_str.as_ref(), &mut issuer_data)
             .map_err(|_| CertificateParseError::InvalidIssuer(issuer_str.to_string()))?;
         let issuer = SpkiHash(issuer_data);
 
@@ -308,9 +329,17 @@ impl UnverifiedCertificate {
             }
         }
 
-        let public_key = cert.public_key().subject_public_key.as_ref().to_vec();
+        let public_key = spki
+            .subject_public_key
+            .as_bytes()
+            .ok_or(CertificateParseError::InvalidEncoding)?
+            .to_vec();
+        ed25519_dalek::VerifyingKey::try_from(public_key.as_slice())
+            .map_err(|_| CertificateParseError::InvalidEncoding)?;
 
-        let is_ca = cert.is_ca();
+        let is_ca = cert
+            .get_extension::<BasicConstraints>()?
+            .is_some_and(|(_, constraints)| constraints.ca);
 
         if is_ca != certificate_type.should_be_ca() {
             if is_ca {
@@ -356,11 +385,14 @@ impl UnverifiedCertificate {
             ));
         }
 
-        let (_, cert) = X509Certificate::from_der(&self.as_der())?;
-
-        let (_, issuer_cert) = X509Certificate::from_der(&issuer.as_der())?;
-
-        cert.verify_signature(Some(issuer_cert.public_key()))?;
+        let cert = X509Certificate::from_der(self.as_der())?;
+        let signature = cert
+            .signature()
+            .as_bytes()
+            .ok_or(SignatureVerificationError::InvalidSignature)?;
+        ring::signature::UnparsedPublicKey::new(&ring::signature::ED25519, issuer.public_key())
+            .verify(&cert.tbs_certificate().to_der()?, signature)
+            .map_err(|_| SignatureVerificationError::InvalidSignature)?;
         self.check_validity_at(time)?;
 
         Ok(Certificate(self))
@@ -414,28 +446,18 @@ impl CertificateData {
 
     /// Certificate expiration as a Unix timestamp in seconds.
     pub fn expires_at(&self) -> u64 {
-        self.validity
-            .not_after
-            .timestamp()
-            .try_into()
-            .expect("certificate parsing rejects timestamps before the Unix epoch")
+        self.validity.not_after.to_unix_duration().as_secs()
     }
 
     /// Start of certificate validity as a Unix timestamp in seconds.
     pub fn valid_from(&self) -> u64 {
-        self.validity
-            .not_before
-            .timestamp()
-            .try_into()
-            .expect("certificate parsing rejects timestamps before the Unix epoch")
+        self.validity.not_before.to_unix_duration().as_secs()
     }
 
     pub fn check_validity_at(&self, time: u64) -> Result<(), ValidityError> {
-        // Todo: maybe not try to panic here or at least verify that this conversion
-        // always works
-        if time < self.validity.not_before.timestamp().try_into().unwrap() {
+        if time < self.valid_from() {
             return Err(ValidityError::NotYetValid);
-        } else if time > self.validity.not_after.timestamp().try_into().unwrap() {
+        } else if time > self.expires_at() {
             return Err(ValidityError::Expired);
         }
 

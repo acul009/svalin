@@ -8,15 +8,15 @@ anyhow.workspace = true
 argon2 = { workspace = true, features = ["password-hash", "getrandom", "kdf"] }
 rmp-serde.workspace = true
 rand.workspace = true
-rcgen = { workspace = true, features = ["x509-parser", "zeroize"] }
 ring.workspace = true
+ed25519-dalek = { version = "3", features = ["alloc", "pkcs8"] }
 rustls = { workspace = true, features = ["std"] }
 serde.workspace = true
 thiserror.workspace = true
 time.workspace = true
 tokio.workspace = true
 tracing.workspace = true
-x509-parser = { workspace = true, features = ["ring", "validate", "verify"] }
+x509-cert.workspace = true
 zeroize = { workspace = true, features = ["aarch64", "derive", "std"] }
 openmls = { workspace = true, features = ["openmls_rust_crypto"] }
 openmls_traits.workspace = true
@@ -29,4 +29,5 @@ secrecy = "0.10.3"
 structured_digest.workspace = true
 
 [dev-dependencies]
+rustls = { workspace = true, features = ["ring"] }
 sqlx = { workspace = true, features = ["sqlite", "migrate", "runtime-tokio"] }

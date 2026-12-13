@@ -1,6 +1,5 @@
 use super::*;
 use crate::{CertificateType, KeyPair, secure_chain::State as _};
-use rcgen::PublicKeyData;
 use time::{Duration, OffsetDateTime};
 
 #[test]
@@ -67,40 +66,15 @@ fn credential_at(
     issuer: Option<&Credential>,
 ) -> Credential {
     let key = KeyPair::generate();
-    let spki = UnverifiedCertificate::compute_spki_hash(
-        &key.export_public_key().subject_public_key_info(),
-    );
-    let mut params = rcgen::CertificateParams::default();
-    params.not_before = start;
-    params.not_after = start + certificate_type.validity_duration();
-    params.is_ca = if matches!(
+    let certificate = crate::credential::issue_certificate(
+        &key.export_public_key(),
         certificate_type,
-        CertificateType::Root | CertificateType::User
-    ) {
-        rcgen::IsCa::Ca(rcgen::BasicConstraints::Unconstrained)
-    } else {
-        rcgen::IsCa::NoCa
-    };
-    params.distinguished_name.push(
-        rcgen::DnType::OrganizationalUnitName,
-        certificate_type.to_string(),
-    );
-    params
-        .distinguished_name
-        .push(rcgen::DnType::CommonName, spki.to_string());
-    let certificate = match issuer {
-        Some(issuer) => {
-            let issuer = rcgen::Issuer::from_ca_cert_der(
-                &issuer.certificate().as_der().into(),
-                issuer.keypair().rcgen(),
-            )
-            .unwrap();
-            params.signed_by(key.rcgen(), &issuer).unwrap()
-        }
-        None => params.self_signed(key.rcgen()).unwrap(),
-    };
-    key.upgrade(UnverifiedCertificate::from_der(certificate.der().to_vec()).unwrap())
-        .unwrap()
+        start,
+        issuer.map(Credential::keypair).unwrap_or(&key),
+        issuer.map(|issuer| issuer.issuer().unwrap()),
+    )
+    .unwrap();
+    key.upgrade(certificate).unwrap()
 }
 
 #[test]
