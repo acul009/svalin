@@ -1,10 +1,13 @@
-# set windows-shell := ["C:\\Program Files\\Git\\bin\\sh.exe","-c"]
-set windows-shell := ["powershell.exe", "-NoLogo", "-Command"]
-
+[windows]
+set shell := ["powershell.exe", "-NoLogo", "-Command"]
 
 # list commands also default
 list:
     @just --list
+
+# Check out the submodule revisions pinned by this repository.
+submodules:
+    git submodule update --init --recursive --checkout
 
 sqlx:
     cd sqlx_storage; cargo sqlx database reset -D sqlite:///$PWD/sqlx.sqlite -y
