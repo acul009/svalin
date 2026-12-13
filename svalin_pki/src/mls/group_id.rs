@@ -70,16 +70,11 @@ pub enum ParseGroupIdError {
 
 #[cfg(test)]
 mod tests {
-    use ring::rand::{SecureRandom, SystemRandom};
-
     use super::*;
 
     #[test]
     fn test_group_id() {
-        let mut raw = [0u8; 32];
-        // fill with random data
-        let rand = SystemRandom::new();
-        rand.fill(&mut raw).unwrap();
+        let raw: [u8; 32] = rand::random();
 
         let group_id = SvalinGroupId::DeviceGroup(SpkiHash::from_slice(&raw).unwrap());
         let encoded = group_id.to_group_id();

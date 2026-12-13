@@ -48,22 +48,21 @@ pub use verifier::{
 
 // normal use statements
 use anyhow::Result;
-use ring::rand::{SecureRandom, SystemRandom};
+use rand::{TryRng, rngs::SysRng};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use thiserror::Error;
 
 #[derive(Error, Debug)]
 pub enum GenerateKeyError {
-    #[error("Unspecified error")]
-    UnspecifiedError(ring::error::Unspecified),
+    #[error("failed to obtain system randomness: {0}")]
+    UnspecifiedError(rand::rngs::SysError),
 }
 
 pub fn generate_key() -> Result<EncryptionKey, GenerateKeyError> {
-    let rand = SystemRandom::new();
-
     let mut key = Box::new([0u8; 32]);
-    rand.fill(key.as_mut_slice())
+    SysRng
+        .try_fill_bytes(key.as_mut_slice())
         .map_err(GenerateKeyError::UnspecifiedError)?;
 
     Ok(EncryptionKey::dangerous_from_bytes(SecretBox::new(key)))

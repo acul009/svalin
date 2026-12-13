@@ -203,17 +203,14 @@ impl EncryptedData {
 
 #[cfg(test)]
 mod test {
-    use ring::rand::{SecureRandom, SystemRandom};
-
     use crate::generate_key;
 
     use super::EncryptedData;
 
     #[tokio::test]
     async fn encrypt_decrypt() {
-        let rand = SystemRandom::new();
         let mut msg = [0u8; 1024];
-        rand.fill(&mut msg).unwrap();
+        rand::fill(&mut msg[..]);
 
         let key = generate_key().unwrap();
 

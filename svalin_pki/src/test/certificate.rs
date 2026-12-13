@@ -1,4 +1,3 @@
-use ring::rand::{SecureRandom, SystemRandom};
 use serde::{Deserialize, Serialize};
 
 use crate::{
@@ -54,10 +53,6 @@ pub fn serde_serialization() {
 async fn test_on_disk_storage() {
     let original = Credential::generate_temporary().unwrap();
 
-    let rand = SystemRandom::new();
-
-    let mut pw_seed = [0u8; 32];
-    rand.fill(&mut pw_seed).unwrap();
     let key = generate_key().unwrap();
 
     let encrypted_credentials = original.export(&key).unwrap();
