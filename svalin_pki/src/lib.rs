@@ -37,7 +37,7 @@ pub use credential::{
     CreateCertificateError, CreateCredentialsError, Credential, DecodeCredentialsError,
     EncryptedCredential,
 };
-pub use encrypt::{DecryptError, EncryptError, EncryptedData, EncryptedObject, EncryptionKey};
+pub use encrypt::{DecryptError, EncryptError, EncryptedObject, EncryptionKey};
 pub use keypair::{ExportedPublicKey, KeyPair};
 // pub use signed_object::{SignedObject, VerifiedObject};
 // pub use signed_object::{SignedObject, VerifiedObject};

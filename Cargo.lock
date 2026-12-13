@@ -7104,6 +7104,7 @@ version = "0.1.4-alpha"
 dependencies = [
  "anyhow",
  "argon2",
+ "chacha20poly1305",
  "curve25519-dalek 5.0.0",
  "ed25519-dalek 3.0.0",
  "hex",
@@ -7112,7 +7113,6 @@ dependencies = [
  "openmls_sqlx_storage",
  "openmls_traits",
  "rand 0.10.4",
- "ring",
  "rmp-serde",
  "rustls",
  "secrecy",
