@@ -54,7 +54,7 @@ fn rustls_accepts_temporary_and_issued_credentials() {
         rustls::sign::CertifiedKey::from_der(
             vec![credential.certificate().as_der().to_vec().into()],
             credential.keypair().rustls_private_key(),
-            &rustls::crypto::ring::default_provider(),
+            &rustls::crypto::aws_lc_rs::default_provider(),
         )
         .unwrap()
         .keys_match()

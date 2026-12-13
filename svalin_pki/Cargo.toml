@@ -29,5 +29,5 @@ secrecy = "0.10.3"
 structured_digest.workspace = true
 
 [dev-dependencies]
-rustls = { workspace = true, features = ["ring"] }
+rustls = { workspace = true, features = ["aws-lc-rs"] }
 sqlx = { workspace = true, features = ["sqlite", "migrate", "runtime-tokio"] }

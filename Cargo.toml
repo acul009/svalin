@@ -44,7 +44,7 @@ openmls_sqlx_storage = { path = "sqlx_storage" }
 openmls_traits = "0.6.0"
 pin-project = "1.2.0"
 portable-pty = "0.9.0"
-quinn = "0.11.12"
+quinn = { version = "0.11.12", default-features = false }
 reqwest = { version = "0.13.5", default-features = false }
 chacha20poly1305 = { version = "0.10.1", default-features = false, features = ["alloc"] }
 rustls = { version = "0.23.46", default-features = false }

@@ -13,10 +13,10 @@ rmp-serde.workspace = true
 serde.workspace = true
 tokio.workspace = true
 svalin_pki.workspace = true
-quinn = { workspace = true, features = ["ring"] }
+quinn = { workspace = true, features = ["rustls-aws-lc-rs", "runtime-tokio", "log", "platform-verifier", "bloom"] }
 tracing.workspace = true
 test-log = { workspace = true, features = ["trace"] }
-tokio-rustls = { workspace = true, features = ["ring"] }
+tokio-rustls = { workspace = true, features = ["aws-lc-rs"] }
 tokio-util.workspace = true
 thiserror.workspace = true
 aucpace = { workspace = true, features = ["alloc", "serde"] }

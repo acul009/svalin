@@ -28,7 +28,7 @@ impl RpcClient {
         cancel: CancellationToken,
     ) -> Result<RpcClient> {
         if CryptoProvider::get_default().is_none() {
-            let _ = quinn::rustls::crypto::ring::default_provider().install_default();
+            let _ = quinn::rustls::crypto::aws_lc_rs::default_provider().install_default();
         }
 
         let mut endpoint = quinn::Endpoint::client("0.0.0.0:0".parse()?)?;

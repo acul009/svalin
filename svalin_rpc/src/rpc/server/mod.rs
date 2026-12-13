@@ -103,7 +103,7 @@ impl RpcServer {
         master_tracker: TaskTracker,
     ) -> Result<Arc<Self>> {
         if CryptoProvider::get_default().is_none() {
-            let _ = quinn::rustls::crypto::ring::default_provider().install_default();
+            let _ = quinn::rustls::crypto::aws_lc_rs::default_provider().install_default();
         }
 
         let endpoint =
