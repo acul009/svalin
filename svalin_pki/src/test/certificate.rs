@@ -12,6 +12,23 @@ struct SerializationTestStruct {
 }
 
 #[test]
+fn session_requires_valid_signature_and_time() {
+    let issuer = Credential::generate_root().unwrap();
+    let other = Credential::generate_root().unwrap();
+    let session = issuer.create_user_session_credential().unwrap();
+    let cert = session.certificate().as_unverified();
+
+    let now = get_current_timestamp();
+    cert.clone().verify_signature(issuer.certificate(), now).unwrap();
+    assert!(cert.clone().verify_signature(other.certificate(), now).is_err());
+    assert!(
+        cert.clone()
+            .verify_signature(issuer.certificate(), cert.expires_at() + 1)
+            .is_err()
+    );
+}
+
+#[test]
 fn test_certificate_serde_serialization() {
     let credentials = Credential::generate_temporary().unwrap();
     let credentials2 = Credential::generate_temporary().unwrap();

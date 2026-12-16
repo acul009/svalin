@@ -22,7 +22,9 @@ use secrecy::SecretSlice;
 use svalin_pki::trust_store::TrustStore;
 use svalin_pki::trust_store::reader::TrustStoreReader;
 use svalin_pki::trust_store::writer::TrustStoreWriter;
-use svalin_pki::{ArgonParams, Credential, EncryptionKey, Limit, TrustStoreVerifier, Verifier};
+use svalin_pki::{
+    ArgonParams, CertificateType, Credential, EncryptionKey, Limit, TrustStoreVerifier, Verifier,
+};
 use svalin_rpc::rpc::client::RpcClient;
 use svalin_rpc::rpc::connection::Connection;
 use tokio::sync::{mpsc, oneshot};
@@ -416,11 +418,20 @@ async fn initialize(
     client_store: ClientStore,
     trust_store: TrustStoreWriter,
 ) -> Result<ProfileState> {
-    let mut persistent = client_store.load_persistent().await?;
-    let devices = persistent.update_from_trust_store(
-        trust_store.as_reader(),
-        connection_info.device_credential.certificate().issuer(),
+    let certificate = connection_info.device_credential.certificate();
+    anyhow::ensure!(
+        certificate.certificate_type() == CertificateType::UserSession,
+        "expected a user session certificate"
     );
+    TrustStoreVerifier::new(trust_store.reader())
+        .verify_known_certificate(
+            certificate.as_unverified(),
+            svalin_pki::get_current_timestamp(),
+        )
+        .await?;
+
+    let mut persistent = client_store.load_persistent().await?;
+    let devices = persistent.update_from_trust_store(trust_store.as_reader(), certificate.issuer());
 
     let mut warnings = warnings::State::new();
     for device in devices {
