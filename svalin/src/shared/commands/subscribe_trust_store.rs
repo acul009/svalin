@@ -173,14 +173,14 @@ impl CommandDispatcher for SubscribeTrustStore {
 
 pub struct SubscribeTrustStoreHandler {
     trust_store: TrustStoreReader,
-    updates: broadcast::Sender<CheckedBlock<trust_store::Transaction>>,
+    updates: broadcast::Sender<Arc<CheckedBlock<trust_store::Transaction>>>,
     store: Arc<TrustStoreTransactionStore>,
 }
 
 impl SubscribeTrustStoreHandler {
     pub fn new(
         trust_store: TrustStoreReader,
-        updates: broadcast::Sender<CheckedBlock<trust_store::Transaction>>,
+        updates: broadcast::Sender<Arc<CheckedBlock<trust_store::Transaction>>>,
         store: Arc<TrustStoreTransactionStore>,
     ) -> Self {
         Self {
