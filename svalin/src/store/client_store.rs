@@ -1,9 +1,10 @@
-use futures::StreamExt;
+use futures::TryStreamExt;
 use sqlx::SqlitePool;
 use std::{fmt::Debug, path::Path, sync::Arc};
 use svalin_pki::SpkiHash;
 
 use crate::client::state::persistent;
+use crate::profile::persistent::State as PersistentState;
 
 use super::{close_handle::CloseHandle, trust_store_transaction_store::TrustStoreTransactionStore};
 
@@ -48,34 +49,34 @@ impl ClientStore {
         Ok(())
     }
 
-    pub async fn load_persistent(&self) -> Result<persistent::State, Error> {
+    pub async fn load_persistent(&self) -> anyhow::Result<PersistentState> {
+        let mut state = PersistentState::default();
+
         let mut reports =
             sqlx::query!(r#"SELECT spki_hash as "spki_hash!", report FROM system_reports"#)
                 .fetch(&self.pool);
-
-        let mut state = persistent::State::empty();
-
-        while let Some(row) = reports.next().await {
-            let row = row?;
-            let spki_hash = SpkiHash::from_slice(&row.spki_hash)
-                .expect("values should have been checked when saving in the db");
+        while let Some(row) = reports.try_next().await? {
+            let device = SpkiHash::from_slice(&row.spki_hash)
+                .map_err(|_| anyhow::anyhow!("invalid device hash in system_reports"))?;
             match rmp_serde::from_slice(&row.report) {
-                Ok(report) => state.update(persistent::Update::SystemReport(spki_hash, report)),
-                Err(err) => tracing::error!("failed to load report: {}", err),
+                Ok(report) => {
+                    state.reports.insert(device, report);
+                }
+                Err(err) => tracing::error!(%err, "failed to load system report"),
             }
         }
 
         let mut meta_info =
             sqlx::query!(r#"SELECT spki_hash as "spki_hash!", data FROM meta_info"#)
                 .fetch(&self.pool);
-
-        while let Some(row) = meta_info.next().await {
-            let row = row?;
-            let spki_hash = SpkiHash::from_slice(&row.spki_hash)
-                .expect("values should have been checked when saving in the db");
+        while let Some(row) = meta_info.try_next().await? {
+            let device = SpkiHash::from_slice(&row.spki_hash)
+                .map_err(|_| anyhow::anyhow!("invalid device hash in meta_info"))?;
             match rmp_serde::from_slice(&row.data) {
-                Ok(data) => state.update(persistent::Update::MetaInfo(spki_hash, data)),
-                Err(err) => tracing::error!("failed to load meta info: {}", err),
+                Ok(info) => {
+                    state.meta_info.insert(device, info);
+                }
+                Err(err) => tracing::error!(%err, "failed to load device metadata"),
             }
         }
 

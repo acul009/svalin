@@ -1,7 +1,6 @@
 use std::collections::{HashMap, HashSet};
 
 use svalin_pki::mls::SvalinGroupId;
-use svalin_pki::trust_store::TrustStore;
 use svalin_pki::{SpkiHash, trust_store::reader::TrustStoreReader};
 
 use crate::client::state::persistent::{MetaInfo, Report};
@@ -15,8 +14,8 @@ pub enum Update {
 pub struct State {
     device_group_broken: HashMap<SvalinGroupId, String>,
     child_devices: HashSet<SpkiHash>,
-    reports: HashMap<SpkiHash, Report>,
-    meta_info: HashMap<SpkiHash, MetaInfo>,
+    pub(crate) reports: HashMap<SpkiHash, Report>,
+    pub(crate) meta_info: HashMap<SpkiHash, MetaInfo>,
 }
 
 impl State {

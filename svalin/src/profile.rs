@@ -357,7 +357,7 @@ pub async fn unlock(profile_name: &str, password: SecretSlice<u8>) -> Result<Pro
 
     let trust_store = client_store.transaction_store().read_trust_store().await?;
 
-    let mut persistent = persistent::State::default();
+    let mut persistent = client_store.load_persistent().await?;
     let devices = persistent.update_from_trust_store(
         trust_store.as_reader(),
         connection_info.device_credential.certificate().issuer(),
