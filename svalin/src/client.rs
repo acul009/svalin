@@ -4,18 +4,18 @@ use std::time::Duration;
 
 use anyhow::{Result, anyhow};
 
-pub mod add_agent;
+// pub mod add_agent;
 pub mod device;
-mod first_connect;
-mod profile;
+// mod first_connect;
+// mod profile;
 pub mod state;
 pub mod tunnel_manager;
 
 use crate::client::tunnel_manager::TunnelManager;
 use crate::store::client_store::ClientStore;
-pub use first_connect::*;
-pub use profile::ProfileInfo;
-pub(crate) use profile::Profile;
+// pub use first_connect::*;
+// pub use profile::ProfileInfo;
+// pub(crate) use profile::Profile;
 use svalin_pki::trust_store::TrustStore;
 use svalin_pki::{
     Certificate, Credential, RootCertificate, SpkiHash, TrustStoreVerifier, UnverifiedCertificate,

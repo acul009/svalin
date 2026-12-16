@@ -1,6 +1,7 @@
-use std::sync::Arc;
+// use std::sync::Arc;
 
-use crate::{client::state::persistent, store::client_store::ClientStore};
+use crate::client::state::persistent;
+// use crate::store::client_store::ClientStore;
 use svalin_rpc::rpc::command::{dispatcher::CommandDispatcher, handler::CommandHandler};
 use tokio::sync::{broadcast, mpsc, oneshot};
 use tokio_util::sync::CancellationToken;
@@ -95,6 +96,7 @@ pub struct ClientMessageReceiver {
     update_sender: mpsc::Sender<ClientStateRequest>,
 }
 
+/* Legacy client initialization
 impl ClientMessageReceiver {
     pub async fn initialize(
         sender: ClientMessageDispatcherHandle,
@@ -114,6 +116,7 @@ impl ClientMessageReceiver {
         Ok((me, state_handle))
     }
 }
+*/
 
 impl CommandDispatcher for ClientMessageReceiver {
     type Output = ();
@@ -221,6 +224,7 @@ enum ClientStateRequest {
 }
 
 impl ClientStateHandle {
+    /*
     async fn initialize(store: Arc<ClientStore>) -> Result<Self, anyhow::Error> {
         let (send, mut recv) = mpsc::channel::<ClientStateRequest>(100);
 
@@ -254,6 +258,7 @@ impl ClientStateHandle {
 
         Ok(Self { channel: send })
     }
+    */
 
     pub async fn subscribe(
         &self,

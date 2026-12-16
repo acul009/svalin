@@ -1,5 +1,7 @@
 use anyhow::Result;
 use async_trait::async_trait;
+use svalin_rpc::rpc::{command::handler::CommandHandler, session::Session};
+/*
 use svalin_pki::{
     Certificate, CreateCertificateError, DeriveKeyError, ExportedPublicKey,
     mls::{agent::CreateSvalinGroupError, key_package::KeyPackageError},
@@ -8,10 +10,9 @@ use svalin_rpc::{
     rpc::{
         command::{
             dispatcher::{DispatcherError, TakeableCommandDispatcher},
-            handler::CommandHandler,
         },
         peer::Peer,
-        session::{Session, SessionReadError, SessionWriteError},
+        session::{SessionReadError, SessionWriteError},
     },
     transport::{
         aucpace_transport::{AucPaceClientError, AucPaceTransport},
@@ -19,10 +20,10 @@ use svalin_rpc::{
         tls_transport::TlsClientError,
     },
 };
+use crate::client::{Client, add_agent::AddToTrustStoreError};
+*/
 use tokio::{io::copy_bidirectional, select};
 use tokio_util::sync::CancellationToken;
-
-use crate::client::{Client, add_agent::AddToTrustStoreError};
 
 use super::ServerJoinManager;
 
@@ -84,6 +85,7 @@ impl CommandHandler for JoinAcceptHandler {
     }
 }
 
+/* Legacy client enrollment
 #[derive(Debug, thiserror::Error)]
 pub enum AcceptJoinError {
     #[error("Session read error: {0}")]
@@ -237,3 +239,4 @@ async fn handle_agent_enroll(
 
     Ok(agent_cert)
 }
+*/
