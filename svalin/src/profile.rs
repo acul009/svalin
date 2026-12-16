@@ -1,22 +1,26 @@
 pub mod persistent;
 pub mod warnings;
 
-pub enum Update {
-    TrustStore(CheckedBlock<svalin_pki::trust_store::Transaction>),
-    TrustStoreReady(ChainDigest),
+pub enum Message {
+    TrustStore(SubscriptionUpdate),
     Persistent(persistent::Update),
-    ConnectionState(ConnectionState),
+    ConnectionClosed,
+    PhaseChanged(ConnectionPhase),
+}
+
+pub enum ConnectionMessage {
+    Forward(Message),
+    Error(anyhow::Error),
 }
 
 use anyhow::{Context, Result};
 use secrecy::SecretSlice;
-use svalin_pki::secure_chain::{ChainDigest, CheckedBlock};
 use svalin_pki::trust_store::reader::TrustStoreReader;
 use svalin_pki::trust_store::writer::TrustStoreWriter;
 use svalin_pki::{Credential, TrustStoreVerifier, Verifier};
 use svalin_rpc::rpc::client::RpcClient;
 use svalin_rpc::rpc::connection::Connection;
-use tokio::sync::mpsc;
+use tokio::sync::{mpsc, oneshot};
 use tokio_util::sync::CancellationToken;
 
 use crate::client::Profile;
@@ -37,39 +41,35 @@ pub struct ProfileState {
 }
 
 impl ProfileState {
-    pub fn connect(&mut self, send: mpsc::Sender<Update>) -> Result<()> {
+    pub fn connect(&mut self) -> Result<mpsc::Receiver<Message>> {
         if !matches!(self.connection_state, ConnectionState::Disconnected) {
             anyhow::bail!("already connecting");
         }
+
         let cancel = CancellationToken::new();
-        self.connection_state = ConnectionState::Connecting(cancel.clone());
+        self.connection_state = ConnectionState::Active {
+            cancel: cancel.clone(),
+            phase: ConnectionPhase::Connecting,
+        };
 
-        let connection_info = self.connection_info.clone();
-        let trust_store = self.trust_store.reader();
-        let client_store = self.client_store.clone();
-        tokio::spawn(async move {
-            let result = connect_internal_1(
-                send.clone(),
-                connection_info,
-                cancel,
-                trust_store,
-                client_store,
-            )
-            .await;
-            if let Err(err) = result {
-                tracing::error!("connection failed: {err:?}");
-                let _ = send
-                    .send(Update::ConnectionState(ConnectionState::Disconnected))
-                    .await;
-            }
-        });
+        let (conn_send, conn_recv) = mpsc::channel::<ConnectionMessage>(20);
+        let (super_send, super_recv) = mpsc::channel::<Message>(20);
 
-        todo!()
+        tokio::spawn(connection_closer(conn_recv, super_send, cancel.clone()));
+        tokio::spawn(connect_internal(
+            conn_send,
+            self.connection_info.clone(),
+            cancel,
+            self.trust_store.reader(),
+            self.client_store.clone(),
+        ));
+
+        Ok(super_recv)
     }
 
-    pub fn update(&mut self, update: Update) -> Result<()> {
+    pub fn update(&mut self, update: Message) -> Result<()> {
         match update {
-            Update::TrustStore(block) => {
+            Message::TrustStore(SubscriptionUpdate::Block(block)) => {
                 self.trust_store.apply(block);
                 let devices = self.persistent.update_from_trust_store(
                     self.trust_store.as_reader(),
@@ -83,24 +83,175 @@ impl ProfileState {
                         .update_device_warnings(&self.persistent, &device);
                 }
             }
-            Update::Persistent(update) => {
+            // The startup task drives phase changes after the initial sync.
+            Message::TrustStore(SubscriptionUpdate::Ready(_)) => {}
+            Message::Persistent(update) => {
                 let device = self.persistent.update(update);
                 self.warnings
                     .update_device_warnings(&self.persistent, &device);
             }
-            Update::ConnectionState(state) => {
-                self.connection_state = state;
+            Message::PhaseChanged(next) => {
+                if let ConnectionState::Active { phase, .. } = &mut self.connection_state {
+                    *phase = next;
+                }
             }
-            Update::TrustStoreReady(_digest) => {
-                todo!()
+            Message::ConnectionClosed => {
+                self.connection_state = ConnectionState::Disconnected;
             }
         }
         Ok(())
     }
 }
 
+async fn connection_closer(
+    mut connection_recv: mpsc::Receiver<ConnectionMessage>,
+    super_send: mpsc::Sender<Message>,
+    cancel: CancellationToken,
+) {
+    loop {
+        tokio::select! {
+            _ = super_send.closed() => {
+                cancel.cancel();
+                return;
+            }
+            _ = cancel.cancelled() => break,
+            message = connection_recv.recv() => match message {
+                Some(ConnectionMessage::Forward(message)) => {
+                    if let Err(err) = super_send.send(message).await {
+                        tracing::error!(%err, "failed to forward connection message");
+                    }
+                }
+                Some(ConnectionMessage::Error(err)) => {
+                    tracing::error!(?err, "connection failed");
+                    cancel.cancel();
+                    break;
+                }
+                None => break,
+            },
+        }
+    }
+
+    if let Err(err) = super_send
+        .send(Message::PhaseChanged(ConnectionPhase::Disconnecting))
+        .await
+    {
+        tracing::error!(%err, "failed to send Disconnecting");
+    }
+
+    let drain = async {
+        while let Some(message) = connection_recv.recv().await {
+            match message {
+                ConnectionMessage::Forward(message) => {
+                    if let Err(err) = super_send.send(message).await {
+                        tracing::error!(%err, "failed to forward connection message");
+                    }
+                }
+                ConnectionMessage::Error(err) => {
+                    tracing::error!(?err, "connection failed during shutdown");
+                }
+            }
+        }
+    };
+
+    if tokio::time::timeout(std::time::Duration::from_secs(5), drain).await.is_err() {
+        tracing::error!("timed out draining connection messages");
+    }
+
+    if let Err(err) = super_send.send(Message::ConnectionClosed).await {
+        tracing::error!(%err, "failed to send ConnectionClosed");
+    }
+}
+
+async fn connect_internal(
+    send: mpsc::Sender<ConnectionMessage>,
+    connection_info: ConnectionInfo,
+    cancel: CancellationToken,
+    trust_store: TrustStoreReader,
+    client_store: ClientStore,
+) {
+    async fn start_connection(
+        send: mpsc::Sender<ConnectionMessage>,
+        connection_info: ConnectionInfo,
+        cancel: CancellationToken,
+        trust_store: TrustStoreReader,
+        client_store: ClientStore,
+    ) -> Result<()> {
+        let rpc = RpcClient::connect(
+            &connection_info.upstream_address,
+            Some(&connection_info.device_credential),
+            TrustStoreVerifier::new(trust_store.clone()).to_tls_verifier(),
+            cancel.clone(),
+        )
+        .await?;
+
+        send.send(ConnectionMessage::Forward(Message::PhaseChanged(
+            ConnectionPhase::SynchronizingTrustStore,
+        )))
+        .await
+        .map_err(|_| anyhow::anyhow!("connection closer stopped before trust store sync"))?;
+
+        let trust_store_snapshot = trust_store.snapshot();
+        let (subscription_send, mut subscription_recv) = mpsc::channel::<SubscriptionUpdate>(16);
+        let subscription = SubscribeTrustStore::new(
+            trust_store_snapshot,
+            client_store.transaction_store().clone(),
+            subscription_send,
+            cancel.clone(),
+        );
+        let upstream = rpc.upstream_connection();
+        let error_send = send.clone();
+        tokio::spawn(async move {
+            if let Err(err) = upstream.dispatch(subscription).await {
+                if let Err(err) = error_send.send(ConnectionMessage::Error(err.into())).await {
+                    tracing::error!(?err, "failed to report trust store subscription failure");
+                }
+            }
+        });
+
+        let (ready_send, ready_recv) = oneshot::channel();
+        let forward_send = send.clone();
+        tokio::spawn(async move {
+            let mut ready_send = Some(ready_send);
+            while let Some(update) = subscription_recv.recv().await {
+                let ready = matches!(update, SubscriptionUpdate::Ready(_));
+                let message = ConnectionMessage::Forward(Message::TrustStore(update));
+                if let Err(err) = forward_send.send(message).await {
+                    tracing::error!(%err, "failed to forward trust store update");
+                    break;
+                }
+                if ready {
+                    if let Some(sender) = ready_send.take() {
+                        let _ = sender.send(());
+                    }
+                }
+            }
+        });
+
+        ready_recv
+            .await
+            .context("trust store subscription ended before initial sync completed")?;
+
+        Ok(())
+    }
+
+    let result = start_connection(
+        send.clone(),
+        connection_info,
+        cancel.clone(),
+        trust_store,
+        client_store,
+    )
+    .await;
+    if let Err(err) = result {
+        cancel.cancel();
+        if let Err(err) = send.send(ConnectionMessage::Error(err)).await {
+            tracing::error!(?err, "failed to report connection startup failure");
+        }
+    }
+}
+
 async fn connect_internal_1(
-    send: mpsc::Sender<Update>,
+    send: mpsc::Sender<Message>,
     connection_info: ConnectionInfo,
     cancel: CancellationToken,
     trust_store: TrustStoreReader,
@@ -119,11 +270,7 @@ async fn connect_internal_1(
     let (subscription_send, mut subscription_recv) = mpsc::channel(16);
     tokio::spawn(async move {
         while let Some(update) = subscription_recv.recv().await {
-            let update = match update {
-                SubscriptionUpdate::Block(block) => Update::TrustStore(block),
-                SubscriptionUpdate::Ready(digest) => Update::TrustStoreReady(digest),
-            };
-            if send.send(update).await.is_err() {
+            if send.send(Message::TrustStore(update)).await.is_err() {
                 break;
             }
         }
@@ -142,9 +289,23 @@ async fn connect_internal_1(
 }
 
 pub enum ConnectionState {
-    Connecting(CancellationToken),
-    UpdatingTrustStore(CancellationToken),
     Disconnected,
+    Active {
+        cancel: CancellationToken,
+        phase: ConnectionPhase,
+    },
+}
+
+pub enum ConnectionPhase {
+    Connecting,
+    SynchronizingTrustStore,
+    LoadingUserCredential,
+    StartingBackgroundJobs,
+    Connected {
+        client: RpcClient,
+        credential: Credential,
+    },
+    Disconnecting,
 }
 
 #[derive(Clone)]
@@ -190,7 +351,7 @@ pub async fn unlock(profile_name: &str, password: SecretSlice<u8>) -> Result<Pro
 
     Ok(ProfileState {
         connection_info,
-        connection_state: ConnectionState::Disconnected,
+        connection_state: ConnectionState::Closed,
         client_store,
         trust_store,
         persistent,
