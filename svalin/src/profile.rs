@@ -31,7 +31,13 @@ use crate::shared::commands::subscribe_trust_store::{
 use crate::store::client_store::ClientStore;
 use crate::util::location::{Location, LocationError};
 
+pub enum ProfileHealth {
+    Healthy,
+    TrustStoreMismatch,
+}
+
 pub struct ProfileState {
+    health: ProfileHealth,
     connection_info: ConnectionInfo,
     connection_state: ConnectionState,
     client_store: ClientStore,
@@ -42,6 +48,9 @@ pub struct ProfileState {
 
 impl ProfileState {
     pub fn connect(&mut self) -> Result<mpsc::Receiver<Message>> {
+        if matches!(self.health, ProfileHealth::TrustStoreMismatch) {
+            anyhow::bail!("trust store mismatch, unlock the profile again");
+        }
         if !matches!(self.connection_state, ConnectionState::Disconnected) {
             anyhow::bail!("already connecting");
         }
@@ -68,6 +77,10 @@ impl ProfileState {
     }
 
     pub fn update(&mut self, update: Message) -> Result<()> {
+        if !matches!(self.health, ProfileHealth::Healthy) {
+            return Ok(());
+        }
+
         match update {
             Message::TrustStore(SubscriptionUpdate::Block(block)) => {
                 self.trust_store.apply(block);
@@ -83,8 +96,22 @@ impl ProfileState {
                         .update_device_warnings(&self.persistent, &device);
                 }
             }
-            // The startup task drives phase changes after the initial sync.
-            Message::TrustStore(SubscriptionUpdate::Ready(_)) => {}
+            Message::TrustStore(SubscriptionUpdate::Ready(digest)) => {
+                // Only the dispatcher enables real-time checks so reconnects can replay older blocks.
+                let local_digest = self.trust_store.as_reader().digest();
+                if local_digest != digest {
+                    self.health = ProfileHealth::TrustStoreMismatch;
+                    tracing::error!(
+                        ?local_digest,
+                        subscription_digest = ?digest,
+                        "trust store digest mismatch after initial sync"
+                    );
+                    if let ConnectionState::Active { cancel, .. } = &self.connection_state {
+                        cancel.cancel();
+                    }
+                    self.connection_state = ConnectionState::Disconnected;
+                }
+            }
             Message::Persistent(update) => {
                 let device = self.persistent.update(update);
                 self.warnings
@@ -231,6 +258,36 @@ async fn connect_internal(
             .await
             .context("trust store subscription ended before initial sync completed")?;
 
+        send.send(ConnectionMessage::Forward(Message::PhaseChanged(
+            ConnectionPhase::LoadingUserCredential,
+        )))
+        .await
+        .map_err(|_| anyhow::anyhow!("connection closer stopped before loading user credential"))?;
+
+        let response = rpc.upstream_connection().dispatch(GetUserCredential).await?;
+        let key = response
+            .params
+            .derive_encryption_key(connection_info.password)
+            .await?;
+        let user_credential = response.credential.decrypt(&key)?;
+
+        send.send(ConnectionMessage::Forward(Message::PhaseChanged(
+            ConnectionPhase::StartingBackgroundJobs,
+        )))
+        .await
+        .map_err(|_| anyhow::anyhow!("connection closer stopped before starting background jobs"))?;
+
+        // TODO: Initialize and spawn the remaining background jobs.
+
+        send.send(ConnectionMessage::Forward(Message::PhaseChanged(
+            ConnectionPhase::Connected {
+                client: rpc,
+                credential: user_credential,
+            },
+        )))
+        .await
+        .map_err(|_| anyhow::anyhow!("connection closer stopped before reporting Connected"))?;
+
         Ok(())
     }
 
@@ -248,44 +305,6 @@ async fn connect_internal(
             tracing::error!(?err, "failed to report connection startup failure");
         }
     }
-}
-
-async fn connect_internal_1(
-    send: mpsc::Sender<Message>,
-    connection_info: ConnectionInfo,
-    cancel: CancellationToken,
-    trust_store: TrustStoreReader,
-    client_store: ClientStore,
-) -> Result<()> {
-    let connection_info = connection_info;
-    let trust_store_snapshot = trust_store.snapshot();
-    let rpc = RpcClient::connect(
-        &connection_info.upstream_address,
-        Some(&connection_info.device_credential),
-        TrustStoreVerifier::new(trust_store).to_tls_verifier(),
-        cancel.clone(),
-    )
-    .await?;
-
-    let (subscription_send, mut subscription_recv) = mpsc::channel(16);
-    tokio::spawn(async move {
-        while let Some(update) = subscription_recv.recv().await {
-            if send.send(Message::TrustStore(update)).await.is_err() {
-                break;
-            }
-        }
-    });
-
-    // This function already runs in its own Tokio task, so we can await the subscription here.
-    rpc.upstream_connection()
-        .dispatch(SubscribeTrustStore::new(
-            trust_store_snapshot,
-            client_store.transaction_store().clone(),
-            subscription_send,
-            cancel,
-        ))
-        .await?;
-    Ok(())
 }
 
 pub enum ConnectionState {
@@ -350,8 +369,9 @@ pub async fn unlock(profile_name: &str, password: SecretSlice<u8>) -> Result<Pro
     }
 
     Ok(ProfileState {
+        health: ProfileHealth::Healthy,
         connection_info,
-        connection_state: ConnectionState::Closed,
+        connection_state: ConnectionState::Disconnected,
         client_store,
         trust_store,
         persistent,
