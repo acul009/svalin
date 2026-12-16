@@ -1,5 +1,44 @@
 use crate::{Credential, KeyPair, trust_store::TrustStore};
 
+#[tokio::test]
+async fn session_or_agent_verifies_sessions_through_their_issuer() {
+    use crate::{
+        Limit, TrustStoreVerifier, Verifier, VerifyError, get_current_timestamp,
+        trust_store::writer::TrustStoreWriter,
+    };
+
+    let issuer = Credential::generate_root().unwrap();
+    let root = issuer
+        .certificate()
+        .as_unverified()
+        .clone()
+        .use_as_root()
+        .unwrap();
+    let mut store = TrustStore::initialize(root);
+    let agent = issuer
+        .create_agent_certificate_for_key(&KeyPair::generate().export_public_key())
+        .unwrap();
+    let block = store.add(agent.clone(), &issuer).unwrap();
+    store.apply(block);
+
+    let session = issuer.create_user_session_credential().unwrap();
+    let writer = TrustStoreWriter::from_trust_store(store);
+    let verifier = TrustStoreVerifier::new(writer.reader()).session_or_agent();
+    let now = get_current_timestamp();
+    for cert in [session.certificate(), &agent] {
+        verifier
+            .verify_known_certificate(cert.as_unverified(), now)
+            .await
+            .unwrap();
+    }
+    assert!(matches!(
+        verifier
+            .verify_known_certificate(issuer.certificate().as_unverified(), now)
+            .await,
+        Err(VerifyError::IncorrectCertificateType)
+    ));
+}
+
 #[test]
 fn test_trust_store() {
     let root_credential = Credential::generate_root().unwrap();

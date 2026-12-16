@@ -2,7 +2,6 @@ pub mod get_key_packages;
 pub mod get_user_credentials;
 pub mod init;
 pub mod list_user_sessions;
-pub mod load_certificate_chain;
 pub mod login;
 pub mod public_server_status;
 pub mod realtime_status;

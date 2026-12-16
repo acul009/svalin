@@ -1,25 +1,23 @@
-use std::num::NonZeroU64;
-
 use anyhow::Context;
 use futures::TryStreamExt;
 use svalin_pki::{
     secure_chain::{CheckedBlock, UncheckedBlock},
     trust_store::{self, writer::TrustStoreWriter},
 };
-use tokio::sync::Mutex;
 
 #[derive(Debug)]
 pub struct TrustStoreTransactionStore {
     pool: sqlx::SqlitePool,
-    current_sequence: tokio::sync::Mutex<Option<NonZeroU64>>,
 }
 
 #[derive(Debug, thiserror::Error)]
 pub enum TransactionStoreError {
     #[error("SQLx error: {0}")]
     SqlxError(#[from] sqlx::Error),
-    #[error("Sequence mismatch")]
-    SequenceMismatch,
+    #[error("Unexpected transaction sequence {0}")]
+    SequenceMismatch(u64),
+    #[error("Different transaction already stored at sequence {0}")]
+    ConflictingTransaction(u64),
     #[error("Checkpoint sequence {sequence} is not newer than latest checkpoint {latest}")]
     CheckpointNotNewer { sequence: u64, latest: u64 },
     #[error("MessagePack encode error: {0}")]
@@ -30,21 +28,7 @@ pub enum TransactionStoreError {
 
 impl TrustStoreTransactionStore {
     pub async fn open(pool: sqlx::SqlitePool) -> Result<Self, sqlx::Error> {
-        let current_sequence = sqlx::query_scalar!(
-            r#"
-            SELECT MAX(sequence) FROM trust_store_transactions
-            "#
-        )
-        .fetch_one(&pool)
-        .await?
-        .map(|s| {
-            NonZeroU64::new(s as u64).expect("the database should have data which makes sense")
-        });
-
-        Ok(Self {
-            pool,
-            current_sequence: Mutex::new(current_sequence),
-        })
+        Ok(Self { pool })
     }
 
     /// Returns the sequence distance from the latest checkpoint to the latest stored block.
@@ -127,40 +111,58 @@ impl TrustStoreTransactionStore {
         Ok(TrustStoreWriter::from_trust_store(trust_store))
     }
 
+    pub async fn load_chunk_after(
+        &self,
+        after: u64,
+    ) -> Result<Vec<UncheckedBlock<trust_store::Transaction>>, LoadTransactionError> {
+        let rows = sqlx::query_scalar::<_, Vec<u8>>(
+            "SELECT data FROM trust_store_transactions
+             WHERE sequence > ? ORDER BY sequence ASC LIMIT 20",
+        )
+        .bind(i64::try_from(after).unwrap_or(i64::MAX))
+        .fetch_all(&self.pool)
+        .await?;
+
+        rows.iter()
+            .map(|data| Ok(rmp_serde::from_slice(data)?))
+            .collect()
+    }
+
     pub async fn add(
         &self,
         transaction: &CheckedBlock<trust_store::Transaction>,
     ) -> Result<(), TransactionStoreError> {
-        let mut current_sequence = self.current_sequence.lock().await;
-        if let Some(sequence) = current_sequence.as_ref() {
-            if transaction.sequence() > sequence.get() + 1 {
-                return Err(TransactionStoreError::SequenceMismatch);
-            }
-            if transaction.sequence() <= sequence.get() {
-                let data: Vec<u8> = sqlx::query_scalar!(
-                    "SELECT data FROM trust_store_transactions WHERE sequence = ?",
-                    transaction.sequence() as i64
-                )
-                .fetch_one(&self.pool)
-                .await?;
-                let block: UncheckedBlock<trust_store::Transaction> = rmp_serde::from_slice(&data)?;
-                if &block == transaction.as_unchecked() {
-                    return Ok(());
-                }
-            }
-        }
-
         let data = rmp_serde::to_vec_named(&transaction.as_unchecked())?;
-        sqlx::query!(
-            "INSERT INTO trust_store_transactions (sequence, data) VALUES (?, ?)",
-            transaction.sequence() as i64,
-            &data
+        let result = sqlx::query(
+            "INSERT INTO trust_store_transactions (sequence, data)
+             SELECT ?1, ?2
+             WHERE ?1 = 1 + MAX(
+                 COALESCE((SELECT MAX(sequence) FROM trust_store_transactions), 0),
+                 COALESCE((SELECT MAX(sequence) FROM trust_store_checkpoints), 0)
+             )",
         )
+        .bind(transaction.sequence() as i64)
+        .bind(data)
         .execute(&self.pool)
         .await?;
-        *current_sequence = Some(
-            NonZeroU64::new(transaction.sequence()).expect("transaction sequence cannot be 0"),
-        );
+
+        if result.rows_affected() == 0 {
+            let data = sqlx::query_scalar!(
+                "SELECT data FROM trust_store_transactions WHERE sequence = ?",
+                transaction.sequence() as i64
+            )
+            .fetch_optional(&self.pool)
+            .await?
+            .ok_or(TransactionStoreError::SequenceMismatch(
+                transaction.sequence(),
+            ))?;
+            let block: UncheckedBlock<trust_store::Transaction> = rmp_serde::from_slice(&data)?;
+            if &block != transaction.as_unchecked() {
+                return Err(TransactionStoreError::ConflictingTransaction(
+                    transaction.sequence(),
+                ));
+            }
+        }
         Ok(())
     }
 }

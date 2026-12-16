@@ -1,38 +1,27 @@
-use std::sync::{Arc, RwLock};
+use std::sync::Arc;
 
 use crate::store::server_store::KeyPackageStore;
 use svalin_pki::{
-    CertificateChainBuilder, RootCertificate, VerifyChainError, get_current_timestamp,
     mls::{SvalinGroupId, key_retriever::KeyRetriever},
-    trust_store::{CompleteCertChainError, TrustStore},
+    trust_store::{LoadCertChainError, reader::TrustStoreReader},
 };
 
 #[derive(Debug, thiserror::Error)]
 pub enum LocalKeyRetrieverError {
-    #[error("agent not found")]
-    AgentNotFound,
-    #[error("failed to complete certificate chain: {0}")]
-    CompleteCertificateChain(#[from] CompleteCertChainError),
-    #[error("failed to verify certificate chain: {0}")]
-    VerifyCertificateChain(#[from] VerifyChainError),
+    #[error("failed to load certificate chain: {0}")]
+    LoadCertificateChain(#[from] LoadCertChainError),
     #[error("failed to retrieve key packages: {0:#}")]
     GetKeyPackages(anyhow::Error),
 }
 
 pub struct LocalKeyRetriever {
-    root: RootCertificate,
-    trust_store: Arc<RwLock<TrustStore>>,
+    trust_store: TrustStoreReader,
     key_package_store: Arc<KeyPackageStore>,
 }
 
 impl LocalKeyRetriever {
-    pub fn new(
-        root: RootCertificate,
-        trust_store: Arc<RwLock<TrustStore>>,
-        key_package_store: Arc<KeyPackageStore>,
-    ) -> Self {
+    pub fn new(trust_store: TrustStoreReader, key_package_store: Arc<KeyPackageStore>) -> Self {
         Self {
-            root,
             trust_store,
             key_package_store,
         }
@@ -48,35 +37,11 @@ impl KeyRetriever for LocalKeyRetriever {
     ) -> Result<Vec<svalin_pki::SpkiHash>, Self::Error> {
         match id {
             SvalinGroupId::DeviceGroup(spki_hash) => {
-                let trust_store = self.trust_store.read().unwrap();
-                let agent = trust_store
-                    .get(&spki_hash)
-                    .ok_or(LocalKeyRetrieverError::AgentNotFound)?
-                    .clone();
-                let chain = CertificateChainBuilder::new(agent.to_unverified());
-
-                let timestamp = get_current_timestamp();
-
-                let chain = trust_store.complete_certificate_chain(chain)?;
-                let chain = chain.verify(&self.root, timestamp)?;
-
-                let required_members = chain.iter().map(|cert| cert.spki_hash().clone()).collect();
-
-                Ok(required_members)
+                let chain = self.trust_store.get_certificate_chain(spki_hash)?;
+                Ok(chain.iter().map(|cert| cert.spki_hash().clone()).collect())
             }
             SvalinGroupId::DeviceMetaGroup(spki_hash) => {
-                let trust_store = self.trust_store.read().unwrap();
-                let agent = trust_store
-                    .get(&spki_hash)
-                    .ok_or(LocalKeyRetrieverError::AgentNotFound)?
-                    .clone();
-                let chain = CertificateChainBuilder::new(agent.to_unverified());
-
-                let timestamp = get_current_timestamp();
-
-                let chain = trust_store.complete_certificate_chain(chain)?;
-                let chain = chain.verify(&self.root, timestamp)?;
-
+                let chain = self.trust_store.get_certificate_chain(spki_hash)?;
                 let required_members = chain
                     .iter()
                     // Skip the device itself

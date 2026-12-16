@@ -1,4 +1,3 @@
-use std::sync::RwLock;
 use std::{str, sync::Arc};
 
 use crate::store::server_store::{SessionStore, UserStore};
@@ -9,7 +8,7 @@ use aucpace::{SysRng, rand_core::UnwrapErr};
 use secrecy::{ExposeSecret, SecretSlice};
 use serde::{Deserialize, Serialize};
 use svalin_pki::secure_chain::ChainDigest;
-use svalin_pki::trust_store::{self, TrustStore};
+use svalin_pki::trust_store::{self, TrustStore, reader::TrustStoreReader};
 use svalin_pki::{
     ArgonCost, Certificate, CertificateChainBuilder, CreateCredentialsError, Credential,
     DecodeCredentialsError, DecryptError, EncryptError, EncryptedCredential,
@@ -60,26 +59,23 @@ impl From<&PermissionPrecursor<LoginHandler>> for Permission {
 }
 
 pub struct LoginHandler {
-    trust_store: Arc<RwLock<TrustStore>>,
+    trust_store: TrustStoreReader,
     user_store: Arc<UserStore>,
     session_store: Arc<SessionStore>,
-    root_cert: RootCertificate,
     server_cert: Certificate,
 }
 
 impl LoginHandler {
     pub fn new(
-        trust_store: Arc<RwLock<TrustStore>>,
+        trust_store: TrustStoreReader,
         user_store: Arc<UserStore>,
         session_store: Arc<SessionStore>,
-        root_cert: RootCertificate,
         server_cert: Certificate,
     ) -> Self {
         Self {
             trust_store,
             user_store,
             session_store,
-            root_cert,
             server_cert,
         }
     }
@@ -285,7 +281,7 @@ impl TakeableCommandHandler for LoginHandler {
             let success = LoginApproval {
                 encrypted_user_credentials: user.encrypted_credential,
                 credential_key_params: user.credential_key_params,
-                root_cert: self.root_cert.clone().to_unverified(),
+                root_cert: self.trust_store.root().to_unverified(),
                 server_cert: self.server_cert.clone().to_unverified(),
                 trust_store: user.trust_store,
                 trust_store_digest: user.trust_store_digest,
@@ -315,11 +311,7 @@ impl TakeableCommandHandler for LoginHandler {
                 return Err(anyhow!(err));
             }
 
-            let session_chain = self
-                .trust_store
-                .read()
-                .unwrap()
-                .complete_certificate_chain(chain_builder);
+            let session_chain = self.trust_store.complete_certificate_chain(chain_builder);
 
             let session_chain = match session_chain {
                 Ok(chain) => chain,
@@ -329,8 +321,10 @@ impl TakeableCommandHandler for LoginHandler {
                 }
             };
 
-            let session_chain = match session_chain.verify(&self.root_cert, get_current_timestamp())
-            {
+            let session_chain = match session_chain.verify(
+                &self.trust_store.root(),
+                get_current_timestamp(),
+            ) {
                 Ok(session_chain) => session_chain,
                 Err(err) => {
                     let _send_result = session.write_object(&Result::<(), ()>::Err(())).await;

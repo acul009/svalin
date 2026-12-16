@@ -1,7 +1,7 @@
-use std::sync::{Arc, RwLock};
+use std::sync::Arc;
 
 use crate::store::server_store::ServerStore;
-use svalin_pki::{TrustStoreVerifier, trust_store::TrustStore};
+use svalin_pki::{TrustStoreVerifier, trust_store::writer::TrustStoreWriter};
 use svalin_rpc::{
     commands::{forward::ForwardHandler, ping::PingHandler},
     rpc::{
@@ -10,6 +10,8 @@ use svalin_rpc::{
     },
 };
 
+use tokio::sync::broadcast;
+
 use crate::{
     message_streaming::{
         server::MlsMessageHandler,
@@ -17,37 +19,33 @@ use crate::{
         with_client,
     },
     permissions::default_permission_handler::DefaultPermissionHandler,
-    server::{MlsServer, chain_loader::ChainLoader},
+    server::MlsServer,
     shared::commands::{
         get_key_packages::GetKeyPackagesHandler,
         get_user_credentials::GetUserCredentialHandler,
         list_user_sessions::ListUserSessionsHandler,
-        load_certificate_chain::LoadCertificateChainHandler,
         login::LoginHandler,
         public_server_status::{PublicStatus, PublicStatusHandler},
-        update_mls::UpdateMlsHandler,
         subscribe_trust_store::SubscribeTrustStoreHandler,
+        update_mls::UpdateMlsHandler,
     },
 };
 
 pub struct SvalinCommandBuilder {
-    pub root_cert: svalin_pki::RootCertificate,
     pub server_cert: svalin_pki::Certificate,
     pub store: ServerStore,
     pub mls: Arc<MlsServer>,
-    pub trust_store: Arc<RwLock<TrustStore>>,
+    pub trust_store: TrustStoreWriter,
 }
 
 impl RpcCommandBuilder for SvalinCommandBuilder {
     type PH = DefaultPermissionHandler;
 
     async fn build(self, server: &Arc<RpcServer>) -> anyhow::Result<HandlerCollection<Self::PH>> {
-        let verifier = TrustStoreVerifier::new(self.trust_store.clone());
-
-        let permission_handler: DefaultPermissionHandler =
-            DefaultPermissionHandler::new(self.root_cert.clone());
+        let permission_handler = DefaultPermissionHandler::new(self.trust_store.as_reader().root());
 
         let commands = HandlerCollection::new(permission_handler);
+        let (trust_store_updates, _) = broadcast::channel(100);
 
         let join_manager = crate::shared::join_agent::ServerJoinManager::new();
 
@@ -59,7 +57,7 @@ impl RpcCommandBuilder for SvalinCommandBuilder {
             key_package_store: self.store.key_packages.clone(),
             message_store: self.store.messages.clone(),
             mls_server: self.mls.clone(),
-            verifier: verifier.clone(),
+            verifier: TrustStoreVerifier::new(self.trust_store.reader()),
         });
 
         let agent_message_handler = with_agent::MessageHandler {
@@ -73,10 +71,9 @@ impl RpcCommandBuilder for SvalinCommandBuilder {
             .add(PingHandler)
             .add(PublicStatusHandler::new(PublicStatus::Ready))
             .add(LoginHandler::new(
-                self.trust_store.clone(),
+                self.trust_store.reader(),
                 self.store.users.clone(),
                 self.store.sessions.clone(),
-                self.root_cert.clone(),
                 self.server_cert.clone(),
             ))
             .add(GetUserCredentialHandler {
@@ -85,10 +82,6 @@ impl RpcCommandBuilder for SvalinCommandBuilder {
             .add(ListUserSessionsHandler {
                 session_store: self.store.sessions.clone(),
             })
-            .add(LoadCertificateChainHandler::new(ChainLoader::new(
-                self.trust_store.clone(),
-                self.store.sessions.clone(),
-            )))
             .add(join_manager.create_request_handler())
             .add(join_manager.create_accept_handler())
             .add(ForwardHandler::new(server.clone()))
@@ -109,7 +102,8 @@ impl RpcCommandBuilder for SvalinCommandBuilder {
             .add(agent_sender)
             .add(client_sender)
             .add(SubscribeTrustStoreHandler::new(
-                self.trust_store,
+                self.trust_store.reader(),
+                trust_store_updates,
                 self.store.trust_store_transactions.clone(),
             ));
 

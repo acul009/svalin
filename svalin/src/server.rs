@@ -7,7 +7,7 @@ use config_builder::ServerConfigBuilder;
 use openmls_sqlx_storage::SqliteStorageProvider;
 use rand::RngExt;
 use serde::{Deserialize, Serialize};
-use svalin_pki::{Credential, EncryptedCredential, TrustStoreVerifier, Verifier};
+use svalin_pki::{Credential, EncryptedCredential, Limit, TrustStoreVerifier, Verifier};
 use svalin_rpc::{
     permissions::{DummyPermission, anonymous_permission_handler::AnonymousPermissionHandler},
     rpc::{command::handler::HandlerCollection, server::Socket},
@@ -27,7 +27,6 @@ use crate::{
         public_server_status::{PublicStatus, PublicStatusHandler},
     },
     util::{
-        self,
         key_storage::KeySource,
         location::{Location, LocationError},
     },
@@ -36,7 +35,6 @@ use crate::{
 
 use svalin_rpc::rpc::server::RpcServer;
 
-pub mod chain_loader;
 pub mod command_builder;
 pub mod config_builder;
 pub mod local_key_retriever;
@@ -82,10 +80,6 @@ impl Server {
 
     fn base_config_path() -> Result<Location, LocationError> {
         Ok(Self::data_dir()?.push("base_config.json"))
-    }
-
-    fn trust_store_path() -> Result<Location, LocationError> {
-        Ok(Self::data_dir()?.push("trust_store.json"))
     }
 
     async fn get_base_config() -> anyhow::Result<Option<BaseConfig>> {
@@ -183,44 +177,31 @@ impl Server {
                 };
 
                 Self::save_base_config(&conf).await?;
-                util::trust_store::save_trust_store(
-                    &Self::trust_store_path()?,
-                    &init_success.trust_store.export(),
-                )
-                .await?;
+                store
+                    .trust_store_transactions
+                    .store_checkpoint(&init_success.trust_store.export())
+                    .await?;
 
                 conf
             }
         };
 
-        let trust_store = util::trust_store::load_trust_store(
-            Self::trust_store_path()?.to_pathbuf(),
-            store.trust_store_transactions.as_ref(),
-            config.cancelation_token.clone(),
-            &tasks,
-        )
-        .await?;
-        trust_store.write().unwrap().enable_real_time_ratchet();
-
-        let root = trust_store.read().unwrap().root().clone();
+        let mut trust_store = store.trust_store_transactions.read_trust_store().await?;
+        trust_store.enable_real_time_ratchet();
 
         let credentials = base_config.credential;
 
-        let verifier = TrustStoreVerifier::new(trust_store.clone());
+        let verifier = TrustStoreVerifier::new(trust_store.reader());
 
-        let key_retriever = LocalKeyRetriever::new(
-            root.clone(),
-            trust_store.clone(),
-            store.key_packages.clone(),
-        );
+        let key_retriever =
+            LocalKeyRetriever::new(trust_store.reader(), store.key_packages.clone());
 
         let mls = Self::open_mls_server(verifier.clone(), key_retriever).await?;
 
-        let tls_verifier = TlsOptionalWrapper::new(verifier.clone().to_tls_verifier());
+        let tls_verifier = TlsOptionalWrapper::new(verifier.session_or_agent().to_tls_verifier());
 
         let command_builder = SvalinCommandBuilder {
-            trust_store: trust_store.clone(),
-            root_cert: root,
+            trust_store: trust_store,
             server_cert: credentials.certificate().clone(),
             store,
             mls: mls.clone(),

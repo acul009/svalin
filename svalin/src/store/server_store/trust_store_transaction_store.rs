@@ -34,6 +34,21 @@ pub enum TransactionStoreError {
 }
 
 impl TrustStoreTransactionStore {
+    /// Returns the sequence distance from the latest checkpoint to the latest stored block.
+    /// Missing sequences default to zero. A checkpoint ahead of stored blocks returns zero.
+    pub async fn transactions_since_last_checkpoint(&self) -> Result<u64, sqlx::Error> {
+        let difference: i64 = sqlx::query_scalar(
+            "SELECT MAX(0,
+                COALESCE((SELECT MAX(sequence) FROM trust_store_transactions), 0)
+                - COALESCE((SELECT MAX(sequence) FROM trust_store_checkpoints), 0)
+            )",
+        )
+        .fetch_one(&self.pool)
+        .await?;
+
+        Ok(difference as u64)
+    }
+
     pub async fn store_checkpoint(
         &self,
         checkpoint: &trust_store::Exported,

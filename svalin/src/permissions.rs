@@ -13,7 +13,6 @@ use crate::{
     shared::commands::{
         get_key_packages::GetKeyPackagesHandler, get_user_credentials::GetUserCredentialHandler,
         list_user_sessions::ListUserSessionsHandler,
-        load_certificate_chain::LoadCertificateChainHandler,
         public_server_status::PublicStatusHandler,
         recreate_device_group::RecreateDeviceGroupHandler,
         request_system_report::RequestSystemReportHandler, update_agent::UpdateAgentHandler,
@@ -55,12 +54,6 @@ impl From<&PermissionPrecursor<PublicStatusHandler>> for Permission {
 impl From<&PermissionPrecursor<ForwardHandler>> for Permission {
     fn from(_value: &PermissionPrecursor<ForwardHandler>) -> Self {
         Permission::RootOnlyPlaceholder
-    }
-}
-
-impl From<&PermissionPrecursor<LoadCertificateChainHandler>> for Permission {
-    fn from(_value: &PermissionPrecursor<LoadCertificateChainHandler>) -> Self {
-        Self::AuthenticatedOnly
     }
 }
 

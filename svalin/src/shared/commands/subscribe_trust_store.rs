@@ -1,6 +1,6 @@
 use std::{borrow::Cow, sync::Arc};
 
-use crate::store::{server_store, trust_store_transaction_store::TrustStoreTransactionStore};
+use crate::store::trust_store_transaction_store::TrustStoreTransactionStore;
 use anyhow::{Context, anyhow};
 use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
@@ -173,15 +173,15 @@ impl CommandDispatcher for SubscribeTrustStore {
 
 pub struct SubscribeTrustStoreHandler {
     trust_store: TrustStoreReader,
-    updates: broadcast::WeakSender<CheckedBlock<trust_store::Transaction>>,
-    store: Arc<server_store::TrustStoreTransactionStore>,
+    updates: broadcast::Sender<CheckedBlock<trust_store::Transaction>>,
+    store: Arc<TrustStoreTransactionStore>,
 }
 
 impl SubscribeTrustStoreHandler {
     pub fn new(
         trust_store: TrustStoreReader,
-        updates: broadcast::WeakSender<CheckedBlock<trust_store::Transaction>>,
-        store: Arc<server_store::TrustStoreTransactionStore>,
+        updates: broadcast::Sender<CheckedBlock<trust_store::Transaction>>,
+        store: Arc<TrustStoreTransactionStore>,
     ) -> Self {
         Self {
             trust_store,
@@ -229,10 +229,7 @@ impl CommandHandler for SubscribeTrustStoreHandler {
             .write_object(&TrustStoreUpdate::UpToDate(digest))
             .await?;
 
-        let Some(mut update_receiver) = self.updates.upgrade().map(|sender| sender.subscribe())
-        else {
-            anyhow::bail!("update sender was dropped!")
-        };
+        let mut update_receiver = self.updates.subscribe();
 
         loop {
             select! {
