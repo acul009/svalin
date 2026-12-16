@@ -164,9 +164,10 @@ where
         let mut pake_client: AuCPaceClient<Sha512, Argon2, aucpace::UnwrapSysRng, NONCE_LENGTH> =
             AuCPaceClient::new(UnwrapErr(SysRng));
 
-        let hasher = ArgonCost::basic().get_argon_hasher();
+        let cost = ArgonCost::basic();
+        let hasher = cost.get_argon_hasher();
         let (salt, params, verifier) = match tokio::task::spawn_blocking(move || {
-            let params = ParamsString::try_from(hasher.params())?;
+            let params = cost.to_params_string()?;
             pake_client
                 .register_alloc(USERNAME, password, params, hasher)
                 .map_err(AucPaceServerError::from)
@@ -206,7 +207,7 @@ where
 
         let mut client_info = ClientInfo::try_from(client_info)?;
         if client_info.hash_params.is_empty() {
-            client_info.hash_params = ArgonCost::strong().get_params().try_into()?;
+            client_info.hash_params = ArgonCost::strong().to_params_string()?;
         }
         session.write_object(&client_info).await?;
 

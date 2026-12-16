@@ -185,3 +185,13 @@ If the client relies exclusively on the subscriber to apply its submitted block,
 The client must persist and apply the accepted, locally validated block to its own trust store rather than depend on the server echoing it through the subscriber. Coordinate submission completion with subscription processing so the block is applied exactly once, and recognize an identical subscriber echo as a duplicate. A conflicting block at the same sequence must be treated as a desynchronization or fork, not silently ignored.
 
 Local application protects the submitting client's state; it does not prove server persistence or delivery to other peers. Independent peer comparison remains necessary to detect inconsistent histories as described in SEC-002.
+
+## SEC-014: Unbounded Argon2 parameters can cause denial of service
+
+**Status:** Open. Mitigation deferred.
+
+During [profile unlock and credential loading](../svalin/src/profile.rs), the client uses Argon2 costs from a local profile or a server response. [ArgonCost::get_params](../svalin_pki/src/argon.rs) unwraps parameter validation, so invalid combinations can panic. Valid but excessive costs can exhaust memory or keep the CPU busy for a prolonged period.
+
+### Intended fix
+
+Check memory, iteration and parallelism limits and salt length before starting key derivation. Return an error for invalid or excessive parameters.

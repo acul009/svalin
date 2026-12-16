@@ -239,8 +239,9 @@ impl CommandDispatcher for Init {
 
         let mut pace_client = AuCPaceClient::<Sha512, Argon2, _, NONCE_LENGTH>::new(UnwrapErr(SysRng));
 
-        let hasher = ArgonCost::strong().get_argon_hasher();
-        let params = ParamsString::try_from(hasher.params()).map_err(anyhow::Error::from)?;
+        let cost = ArgonCost::strong();
+        let hasher = cost.get_argon_hasher();
+        let params = cost.to_params_string().map_err(anyhow::Error::from)?;
 
         let (_username, secret_exponent, params, verifier) = match pace_client
             .register_alloc_strong(

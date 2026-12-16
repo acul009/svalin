@@ -214,8 +214,7 @@ impl StrongDatabase for UserStore {
 
     fn default_params(&self) -> Self::Params {
         ArgonCost::strong()
-            .get_params()
-            .try_into()
+            .to_params_string()
             .expect("strong Argon2 parameters fit in a PHC parameter string")
     }
 

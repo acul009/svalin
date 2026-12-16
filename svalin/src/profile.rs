@@ -22,7 +22,7 @@ use secrecy::SecretSlice;
 use svalin_pki::trust_store::TrustStore;
 use svalin_pki::trust_store::reader::TrustStoreReader;
 use svalin_pki::trust_store::writer::TrustStoreWriter;
-use svalin_pki::{ArgonParams, Credential, EncryptionKey, TrustStoreVerifier, Verifier};
+use svalin_pki::{ArgonParams, Credential, EncryptionKey, Limit, TrustStoreVerifier, Verifier};
 use svalin_rpc::rpc::client::RpcClient;
 use svalin_rpc::rpc::connection::Connection;
 use tokio::sync::{mpsc, oneshot};
@@ -211,7 +211,9 @@ async fn connect_internal(
         let rpc = RpcClient::connect(
             &connection_info.upstream_address,
             Some(&connection_info.device_credential),
-            TrustStoreVerifier::new(trust_store.clone()).to_tls_verifier(),
+            TrustStoreVerifier::new(trust_store.clone())
+                .server_only()
+                .to_tls_verifier(),
             cancel.clone(),
         )
         .await?;

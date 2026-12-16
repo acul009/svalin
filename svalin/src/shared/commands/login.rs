@@ -199,7 +199,7 @@ impl TakeableCommandHandler for LoginHandler {
 
             let mut client_info = StrongClientInfo::try_from(client_info)?;
             if client_info.hash_params.is_empty() {
-                client_info.hash_params = ArgonCost::strong().get_params().try_into()?;
+                client_info.hash_params = ArgonCost::strong().to_params_string()?;
             }
             // tracing::trace!("hash params: {}", &client_info.hash_params);
 

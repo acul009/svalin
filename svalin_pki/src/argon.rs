@@ -1,5 +1,5 @@
 use anyhow::Result;
-use argon2::{Argon2, Params, password_hash::phc::ParamsString};
+use argon2::{Argon2, Params, Version, password_hash::phc::ParamsString};
 use rand::RngExt;
 use secrecy::{ExposeSecret, SecretBox, SecretSlice};
 use serde::{Deserialize, Serialize};
@@ -11,6 +11,8 @@ use crate::EncryptionKey;
 
 #[derive(Serialize, Deserialize, Clone, Debug)]
 pub struct ArgonCost {
+    #[serde(with = "ArgonVersion")]
+    version: Version,
     m_cost: u32,
     t_cost: u32,
     p_cost: u32,
@@ -20,12 +22,14 @@ impl ArgonCost {
     pub fn strong() -> Self {
         #[cfg(test)]
         return Self {
+            version: Version::V0x13,
             m_cost: 8,
             t_cost: 1,
             p_cost: 1,
         };
         #[cfg(not(test))]
         Self {
+            version: Version::V0x13,
             m_cost: 128 * 1024,
             t_cost: 2,
             p_cost: 8,
@@ -35,33 +39,45 @@ impl ArgonCost {
     pub fn basic() -> Self {
         #[cfg(test)]
         return Self {
+            version: Version::V0x13,
             m_cost: 8,
             t_cost: 1,
             p_cost: 1,
         };
         #[cfg(not(test))]
         Self {
+            version: Version::V0x13,
             m_cost: 32 * 1024,
             t_cost: 2,
             p_cost: 4,
         }
     }
 
-    pub fn get_params(&self) -> Params {
+    fn get_params(&self) -> Params {
         Params::new(self.m_cost, self.t_cost, self.p_cost, None).unwrap()
     }
 
-    pub fn get_argon_hasher<'a>(&self) -> Argon2<'a> {
-        Argon2::new(
-            argon2::Algorithm::Argon2id,
-            argon2::Version::V0x10,
-            self.get_params(),
-        )
+    pub fn get_argon_hasher(&self) -> Argon2<'static> {
+        Argon2::new(argon2::Algorithm::Argon2id, self.version, self.get_params())
+    }
+
+    pub fn to_params_string(&self) -> argon2::password_hash::Result<ParamsString> {
+        let mut params = ParamsString::try_from(self.get_params())?;
+        let version = match self.version {
+            Version::V0x10 => "0x10",
+            Version::V0x13 => "0x13",
+        };
+        params
+            .add_str("v", version)
+            .map_err(|_| argon2::password_hash::Error::ParamInvalid { name: "v" })?;
+        Ok(params)
     }
 }
 
 #[derive(Error, Debug)]
 pub enum ParamsStringParseError {
+    #[error("Argon2 version missing or invalid")]
+    InvalidVersion,
     #[error("m_cost missing or invalid")]
     MCostUnavailable,
     #[error("t_cost missing or invalid")]
@@ -82,6 +98,11 @@ impl TryFrom<&ParamsString> for ArgonCost {
     type Error = ParamsStringParseError;
 
     fn try_from(value: &ParamsString) -> std::result::Result<Self, Self::Error> {
+        let version = match value.get_str("v") {
+            Some("0x10") => Version::V0x10,
+            Some("0x13") => Version::V0x13,
+            _ => return Err(ParamsStringParseError::InvalidVersion),
+        };
         let m_cost = value
             .get_decimal("m")
             .ok_or(ParamsStringParseError::MCostUnavailable)?;
@@ -93,11 +114,21 @@ impl TryFrom<&ParamsString> for ArgonCost {
             .ok_or(ParamsStringParseError::PCostUnavailable)?;
 
         Ok(Self {
+            version,
             m_cost,
             t_cost,
             p_cost,
         })
     }
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(remote = "Version")]
+enum ArgonVersion {
+    #[serde(rename = "0x10")]
+    V0x10,
+    #[serde(rename = "0x13")]
+    V0x13,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug)]
@@ -137,7 +168,7 @@ impl ArgonParams {
     fn strong_with_salt(salt: Vec<u8>) -> Self {
         Self {
             cost: ArgonCost::strong(),
-            salt: salt,
+            salt,
         }
     }
 
@@ -197,10 +228,6 @@ impl ArgonParams {
             hash: hash.expose_secret().clone(),
         })
     }
-
-    pub fn get_argon_hasher<'a>(&self) -> Argon2<'a> {
-        self.cost.get_argon_hasher()
-    }
 }
 
 #[derive(Serialize, Deserialize)]
@@ -219,6 +246,35 @@ impl PasswordHash {
 #[cfg(test)]
 mod test {
     use secrecy::SecretSlice;
+
+    #[test]
+    fn aucpace_params_preserve_hex_version() {
+        let params = super::ArgonCost::strong().to_params_string().unwrap();
+        let encoded = params.to_string();
+        assert!(encoded.contains("v=0x13"));
+        let parsed = encoded.parse::<super::ParamsString>().unwrap();
+        let cost = super::ArgonCost::try_from(parsed).unwrap();
+        assert_eq!(cost.version, argon2::Version::V0x13);
+    }
+
+    #[tokio::test]
+    async fn stored_version_controls_key_derivation() {
+        let password: SecretSlice<u8> = b"testpass".to_vec().into();
+        let params = super::ArgonParams::strong();
+        let encoded = rmp_serde::to_vec_named(&params).unwrap();
+        let mut restored: super::ArgonParams = rmp_serde::from_slice(&encoded).unwrap();
+        assert_eq!(restored.cost.version, argon2::Version::V0x13);
+
+        // The two Argon2 versions differ starting with the second pass.
+        restored.cost.t_cost = 2;
+        let current = restored
+            .derive_encryption_key(password.clone())
+            .await
+            .unwrap();
+        restored.cost.version = argon2::Version::V0x10;
+        let legacy = restored.derive_encryption_key(password).await.unwrap();
+        assert!(current.expose_secret() != legacy.expose_secret());
+    }
 
     #[tokio::test]
     async fn test_hash() {
