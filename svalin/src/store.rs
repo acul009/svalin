@@ -10,13 +10,15 @@ pub mod trust_store_transaction_store;
 
 pub use close_handle::CloseHandle;
 
-async fn open_database(filename: impl AsRef<Path>) -> Result<SqlitePool, sqlx::Error> {
-    let options = SqliteConnectOptions::new()
+fn database_options(filename: impl AsRef<Path>) -> SqliteConnectOptions {
+    SqliteConnectOptions::new()
         .create_if_missing(true)
         .filename(filename)
-        .optimize_on_close(true, None);
+        .optimize_on_close(true, None)
+}
 
-    let pool = SqlitePool::connect_with(options).await?;
+async fn open_database(filename: impl AsRef<Path>) -> Result<SqlitePool, sqlx::Error> {
+    let pool = SqlitePool::connect_with(database_options(filename)).await?;
     sqlx::migrate!()
         .run(&pool)
         .await

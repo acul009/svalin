@@ -1,5 +1,9 @@
+mod files;
+pub mod first_connect;
 pub mod persistent;
 pub mod warnings;
+
+pub use first_connect::first_connect;
 
 pub enum Message {
     TrustStore(SubscriptionUpdate),
@@ -15,21 +19,21 @@ pub enum ConnectionMessage {
 
 use anyhow::{Context, Result};
 use secrecy::SecretSlice;
+use svalin_pki::trust_store::TrustStore;
 use svalin_pki::trust_store::reader::TrustStoreReader;
 use svalin_pki::trust_store::writer::TrustStoreWriter;
-use svalin_pki::{Credential, TrustStoreVerifier, Verifier};
+use svalin_pki::{ArgonParams, Credential, EncryptionKey, TrustStoreVerifier, Verifier};
 use svalin_rpc::rpc::client::RpcClient;
 use svalin_rpc::rpc::connection::Connection;
 use tokio::sync::{mpsc, oneshot};
 use tokio_util::sync::CancellationToken;
+use uuid::Uuid;
 
-use crate::client::Profile;
 use crate::shared::commands::get_user_credentials::GetUserCredential;
 use crate::shared::commands::subscribe_trust_store::{
     SubscribeTrustStore, Update as SubscriptionUpdate,
 };
 use crate::store::client_store::ClientStore;
-use crate::util::location::{Location, LocationError};
 
 pub enum ProfileHealth {
     Healthy,
@@ -37,6 +41,7 @@ pub enum ProfileHealth {
 }
 
 pub struct ProfileState {
+    id: Uuid,
     health: ProfileHealth,
     connection_info: ConnectionInfo,
     connection_state: ConnectionState,
@@ -334,29 +339,81 @@ pub struct ConnectionInfo {
     password: SecretSlice<u8>,
 }
 
-pub async fn unlock(profile_name: &str, password: SecretSlice<u8>) -> Result<ProfileState> {
-    let profile = get_profile(profile_name)
-        .await?
-        .context("Profile not found")?;
+async fn add(
+    name: String,
+    username: String,
+    upstream_address: String,
+    password: SecretSlice<u8>,
+    device_credential: Credential,
+    trust_store: TrustStore,
+) -> Result<ProfileState> {
+    let key_params = ArgonParams::strong();
+    let (credential_key, database_key) = derive_profile_keys(&key_params, password.clone()).await?;
+    let encrypted_device_credential = device_credential.export(&credential_key)?;
 
-    let key = profile
-        .local_credential_params
-        .derive_encryption_key(password.clone())
+    let profile = Uuid::new_v4();
+    let client_store = files::open_db(profile, &database_key).await?;
+    client_store
+        .transaction_store()
+        .store_checkpoint(&trust_store.export())
         .await?;
-    let device_credential = profile.device_credential.decrypt(&key)?;
 
     let connection_info = ConnectionInfo {
         device_credential,
-        upstream_address: profile.upstream_address,
+        upstream_address: upstream_address.clone(),
+        password,
+    };
+    let trust_store = TrustStoreWriter::from_trust_store(trust_store);
+    let state = initialize(profile, connection_info, client_store, trust_store).await?;
+
+    let file = files::ProfileFile {
+        name,
+        username,
+        upstream_address,
+        key_params,
+        device_credential: encrypted_device_credential,
+    };
+    files::save_profile(profile, &file).await?;
+    Ok(state)
+}
+
+async fn derive_profile_keys(
+    params: &ArgonParams,
+    password: SecretSlice<u8>,
+) -> Result<(EncryptionKey, EncryptionKey)> {
+    let master = params.derive_encryption_key(password).await?;
+    let credential_key = master.hkdf(b"credential")?;
+    let database_key = master.hkdf(b"database")?;
+    Ok((credential_key, database_key))
+}
+
+pub async fn unlock(profile: Uuid, password: SecretSlice<u8>) -> Result<ProfileState> {
+    let file = files::load_profile(profile)
+        .await?
+        .context("Profile not found")?;
+
+    let (credential_key, database_key) =
+        derive_profile_keys(&file.key_params, password.clone()).await?;
+    let device_credential = file.device_credential.decrypt(&credential_key)?;
+    let client_store = files::open_db(profile, &database_key).await?;
+
+    let connection_info = ConnectionInfo {
+        device_credential,
+        upstream_address: file.upstream_address,
         password,
     };
 
-    let profile_dir = profile_dir(profile_name).await?;
-    let client_db_path = profile_dir.clone().push("client-store.sqlite");
-    let client_store = ClientStore::open(client_db_path).await?;
-
     let trust_store = client_store.transaction_store().read_trust_store().await?;
 
+    initialize(profile, connection_info, client_store, trust_store).await
+}
+
+async fn initialize(
+    id: Uuid,
+    connection_info: ConnectionInfo,
+    client_store: ClientStore,
+    trust_store: TrustStoreWriter,
+) -> Result<ProfileState> {
     let mut persistent = client_store.load_persistent().await?;
     let devices = persistent.update_from_trust_store(
         trust_store.as_reader(),
@@ -369,6 +426,7 @@ pub async fn unlock(profile_name: &str, password: SecretSlice<u8>) -> Result<Pro
     }
 
     Ok(ProfileState {
+        id,
         health: ProfileHealth::Healthy,
         connection_info,
         connection_state: ConnectionState::Disconnected,
@@ -377,28 +435,4 @@ pub async fn unlock(profile_name: &str, password: SecretSlice<u8>) -> Result<Pro
         persistent,
         warnings,
     })
-}
-
-async fn data_dir() -> Result<Location, LocationError> {
-    Location::user_data_dir()?
-        .push("client")
-        .ensure_parent_exists()
-        .await
-}
-
-async fn profile_dir(profile_name: &str) -> Result<Location> {
-    Ok(data_dir().await?.push(profile_name.replace(":", "+")))
-}
-
-async fn get_profile(profile_name: &str) -> Result<Option<Profile>> {
-    let location = profile_dir(profile_name).await?.push("profile.json");
-
-    if tokio::fs::try_exists(&location).await? {
-        let json = tokio::fs::read_to_string(location).await?;
-        let profile = serde_json::from_str(&json)?;
-
-        Ok(Some(profile))
-    } else {
-        Ok(None)
-    }
 }

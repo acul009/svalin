@@ -1,7 +1,7 @@
 use futures::TryStreamExt;
-use sqlx::SqlitePool;
+use sqlx::{ConnectOptions, SqlitePool};
 use std::{fmt::Debug, path::Path, sync::Arc};
-use svalin_pki::SpkiHash;
+use svalin_pki::{EncryptionKey, SpkiHash};
 
 use crate::client::state::persistent;
 use crate::profile::persistent::State as PersistentState;
@@ -15,9 +15,26 @@ pub struct ClientStore {
 }
 
 impl ClientStore {
-    pub async fn open(filename: impl AsRef<Path>) -> Result<Self, Error> {
-        let pool = super::open_database(filename).await?;
+    pub(crate) async fn open_encrypted(
+        filename: impl AsRef<Path>,
+        key: &EncryptionKey,
+    ) -> anyhow::Result<Self> {
+        // SQLCipher requires a quoted hex blob for a raw key.
+        let raw_key = format!("\"x'{}'\"", hex::encode(key.expose_secret()));
+        let options = super::database_options(filename)
+            .disable_statement_logging()
+            .pragma("key", raw_key);
+        let pool = SqlitePool::connect_with(options).await?;
 
+        // Plain SQLite silently ignores the key pragma.
+        sqlx::query_scalar::<_, String>("PRAGMA cipher_version")
+            .fetch_one(&pool)
+            .await?;
+        sqlx::migrate!().run(&pool).await?;
+        Ok(Self::from_pool(pool).await?)
+    }
+
+    async fn from_pool(pool: SqlitePool) -> Result<Self, Error> {
         Ok(Self {
             transaction_store: Arc::new(TrustStoreTransactionStore::open(pool.clone()).await?),
             pool,

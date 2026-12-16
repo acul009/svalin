@@ -18,6 +18,14 @@ impl EncryptionKey {
     pub fn expose_secret(&self) -> &[u8; 32] {
         self.0.expose_secret()
     }
+
+    pub fn hkdf(&self, label: &[u8]) -> Result<Self> {
+        // TODO: Decide whether to keep HKDF for key separation.
+        let hkdf = hkdf::Hkdf::<sha2::Sha256>::from_prk(self.expose_secret())?;
+        let mut key = Box::new([0u8; 32]);
+        hkdf.expand(label, key.as_mut_slice())?;
+        Ok(Self(SecretBox::new(key)))
+    }
 }
 
 #[derive(Serialize, Deserialize)]
@@ -100,9 +108,19 @@ pub enum EncryptError {
 
 #[cfg(test)]
 mod test {
+    use super::EncryptedObject;
     use crate::generate_key;
 
-    use super::EncryptedObject;
+    #[test]
+    fn subkeys_are_stable_and_label_specific() {
+        let master = generate_key().unwrap();
+        let first = master.hkdf(b"first").unwrap();
+        let repeated = master.hkdf(b"first").unwrap();
+        let second = master.hkdf(b"second").unwrap();
+
+        assert!(first.expose_secret() == repeated.expose_secret());
+        assert!(first.expose_secret() != second.expose_secret());
+    }
 
     #[tokio::test]
     async fn encrypt_decrypt() {
