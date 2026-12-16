@@ -114,12 +114,14 @@ impl TrustStoreTransactionStore {
     pub async fn load_chunk_after(
         &self,
         after: u64,
+        through: u64,
     ) -> Result<Vec<UncheckedBlock<trust_store::Transaction>>, LoadTransactionError> {
         let rows = sqlx::query_scalar::<_, Vec<u8>>(
             "SELECT data FROM trust_store_transactions
-             WHERE sequence > ? ORDER BY sequence ASC LIMIT 20",
+             WHERE sequence > ? AND sequence <= ? ORDER BY sequence ASC LIMIT 20",
         )
         .bind(i64::try_from(after).unwrap_or(i64::MAX))
+        .bind(i64::try_from(through).unwrap_or(i64::MAX))
         .fetch_all(&self.pool)
         .await?;
 

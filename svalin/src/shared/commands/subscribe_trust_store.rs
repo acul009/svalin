@@ -205,14 +205,18 @@ impl CommandHandler for SubscribeTrustStoreHandler {
         request: Self::Request,
         cancel: CancellationToken,
     ) -> anyhow::Result<()> {
+        // Subscribe first so updates during catch-up stay queued.
+        let mut update_receiver = self.updates.subscribe();
+        let digest = self.trust_store.digest();
         let mut sequence = request;
 
-        loop {
-            let chunk = self.store.load_chunk_after(sequence).await?;
+        while sequence < digest.sequence() {
+            let chunk = self
+                .store
+                .load_chunk_after(sequence, digest.sequence())
+                .await?;
+            anyhow::ensure!(!chunk.is_empty(), "missing transactions after {sequence}");
             sequence += chunk.len() as u64;
-            if chunk.is_empty() {
-                break;
-            }
 
             for block in chunk {
                 session
@@ -221,15 +225,9 @@ impl CommandHandler for SubscribeTrustStoreHandler {
             }
         }
 
-        // Technically this could cause a race condition, but we'll just risk it.
-        // Most errors should be fixed by a reconnect
-        // Todo: remove the race condition
-        let digest = self.trust_store.digest();
         session
             .write_object(&TrustStoreUpdate::UpToDate(digest))
             .await?;
-
-        let mut update_receiver = self.updates.subscribe();
 
         loop {
             select! {
@@ -243,7 +241,9 @@ impl CommandHandler for SubscribeTrustStoreHandler {
                 },
                 block = update_receiver.recv() => {
                     match block {
+                        Ok(block) if block.sequence() <= sequence => continue,
                         Ok(block) => {
+                            sequence = block.sequence();
                             session.write_object(&TrustStoreUpdate::Transaction(Cow::Borrowed(block.pack()))).await?;
                         }
                         Err(err) => {
