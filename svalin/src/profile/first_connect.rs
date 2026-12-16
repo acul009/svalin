@@ -1,4 +1,6 @@
-use std::time::Duration;
+#[cfg(feature = "testing")]
+use std::path::PathBuf;
+use std::{path::Path, time::Duration};
 
 use anyhow::{Context, Result};
 use secrecy::SecretSlice;
@@ -14,6 +16,23 @@ use crate::shared::commands::public_server_status::{GetPutblicStatus, PublicStat
 use crate::shared::commands::{init, login};
 
 pub async fn first_connect(address: String, profile_name: String) -> Result<FirstConnect> {
+    first_connect_internal(None, address, profile_name).await
+}
+
+#[cfg(feature = "testing")]
+pub async fn first_connect_in_folder(
+    folder: &Path,
+    address: String,
+    profile_name: String,
+) -> Result<FirstConnect> {
+    first_connect_internal(Some(folder), address, profile_name).await
+}
+
+async fn first_connect_internal(
+    _folder: Option<&Path>,
+    address: String,
+    profile_name: String,
+) -> Result<FirstConnect> {
     let client = RpcClient::connect(
         &address,
         None,
@@ -31,11 +50,15 @@ pub async fn first_connect(address: String, profile_name: String) -> Result<Firs
             client,
             address,
             profile_name,
+            #[cfg(feature = "testing")]
+            folder: _folder.map(Path::to_owned),
         }),
         PublicStatus::Ready => FirstConnect::Login(Login {
             client,
             address,
             profile_name,
+            #[cfg(feature = "testing")]
+            folder: _folder.map(Path::to_owned),
             expected_digest: None,
         }),
     })
@@ -50,6 +73,8 @@ pub struct Init {
     client: RpcClient,
     address: String,
     profile_name: String,
+    #[cfg(feature = "testing")]
+    folder: Option<PathBuf>,
 }
 
 impl Init {
@@ -90,6 +115,8 @@ impl Init {
             client,
             address: self.address,
             profile_name: self.profile_name,
+            #[cfg(feature = "testing")]
+            folder: self.folder,
             expected_digest: Some(trust_store.as_reader().digest()),
         };
         let totp = totp_secret.generate_current().to_string();
@@ -101,6 +128,8 @@ pub struct Login {
     client: RpcClient,
     address: String,
     profile_name: String,
+    #[cfg(feature = "testing")]
+    folder: Option<PathBuf>,
     expected_digest: Option<ChainDigest>,
 }
 
@@ -126,6 +155,20 @@ impl Login {
                 data.trust_store.digest() == expected,
                 "login trust store differs from the one created during initialization"
             );
+        }
+
+        #[cfg(feature = "testing")]
+        if let Some(folder) = self.folder {
+            return super::add_in_folder(
+                folder.as_path(),
+                self.profile_name,
+                username,
+                self.address,
+                password,
+                data.device_credential,
+                data.trust_store,
+            )
+            .await;
         }
 
         super::add(

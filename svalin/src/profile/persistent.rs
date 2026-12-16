@@ -1,9 +1,23 @@
 use std::collections::{HashMap, HashSet};
 
+use serde::{Deserialize, Serialize};
 use svalin_pki::mls::SvalinGroupId;
 use svalin_pki::{SpkiHash, trust_store::reader::TrustStoreReader};
+use svalin_sysctl::system_report::SystemReport;
 
-use crate::client::state::persistent::{MetaInfo, Report};
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct Report {
+    pub current_version_identifier: String,
+    pub system_report: SystemReport,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct MetaInfo {
+    pub updated_at: u64,
+    pub name: String,
+    pub group: String,
+    pub notes: String,
+}
 
 pub enum Update {
     GroupBroken(SvalinGroupId, String),

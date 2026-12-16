@@ -53,6 +53,13 @@ struct ServerConnectionData {
 #[derive(Debug, Clone)]
 pub struct Socket(Arc<dyn quinn::AsyncUdpSocket>);
 
+#[cfg(feature = "testing")]
+impl Socket {
+    pub fn local_addr(&self) -> std::io::Result<SocketAddr> {
+        self.0.local_addr()
+    }
+}
+
 impl RpcServer {
     pub fn build() -> RpcServerConfigBuilder<(), (), (), (), ()> {
         RpcServerConfigBuilder::new()

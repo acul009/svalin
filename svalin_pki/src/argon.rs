@@ -20,14 +20,6 @@ pub struct ArgonCost {
 
 impl ArgonCost {
     pub fn strong() -> Self {
-        #[cfg(test)]
-        return Self {
-            version: Version::V0x13,
-            m_cost: 8,
-            t_cost: 1,
-            p_cost: 1,
-        };
-        #[cfg(not(test))]
         Self {
             version: Version::V0x13,
             m_cost: 128 * 1024,
@@ -37,14 +29,6 @@ impl ArgonCost {
     }
 
     pub fn basic() -> Self {
-        #[cfg(test)]
-        return Self {
-            version: Version::V0x13,
-            m_cost: 8,
-            t_cost: 1,
-            p_cost: 1,
-        };
-        #[cfg(not(test))]
         Self {
             version: Version::V0x13,
             m_cost: 32 * 1024,

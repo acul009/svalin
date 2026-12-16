@@ -9,6 +9,16 @@ description = "Headless package of the svalin rmm system"
 
 # See more keys and their definitions at https://doc.rust-lang.org/cargo/reference/manifest.html
 
+[features]
+testing = ["svalin_rpc/testing"]
+
+[[test]]
+name = "integration"
+required-features = ["testing"]
+
+[dev-dependencies]
+tempfile = "3"
+
 [dependencies]
 anyhow.workspace = true
 hex = "0.4"

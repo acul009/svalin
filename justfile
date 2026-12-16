@@ -23,7 +23,7 @@ test $RUST_LOG="svalin=trace":
     cargo test -p svalin_pki -p svalin_rpc -p svalin -- --nocapture
 
 integration $RUST_LOG="svalin=trace":
-    cargo test -p svalin test::integration -- --nocapture
+    cargo test -p svalin --features testing -- --nocapture
 
 server $RUST_LOG="svalin=trace":
     cargo run -p svalin server 0.0.0.0:55411

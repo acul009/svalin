@@ -7078,6 +7078,7 @@ dependencies = [
  "svalin_pki",
  "svalin_rpc",
  "svalin_sysctl",
+ "tempfile",
  "test-log",
  "thiserror 2.0.21",
  "time",

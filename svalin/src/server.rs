@@ -1,4 +1,4 @@
-use std::{net::SocketAddr, sync::Arc, time::Duration};
+use std::{net::SocketAddr, path::Path, sync::Arc, time::Duration};
 
 use crate::store::server_store::{ServerStore, UserStore};
 use anyhow::{Context, Result, anyhow};
@@ -26,10 +26,7 @@ use crate::{
         init::{InitHandler, ServerInitSuccess},
         public_server_status::{PublicStatus, PublicStatusHandler},
     },
-    util::{
-        key_storage::KeySource,
-        location::{Location, LocationError},
-    },
+    util::{key_storage::KeySource, location::Location},
     verifier::tls_optional_wrapper::TlsOptionalWrapper,
 };
 
@@ -74,18 +71,9 @@ impl Server {
         config_builder::new()
     }
 
-    fn data_dir() -> Result<Location, LocationError> {
-        Ok(Location::system_data_dir()?.push("server"))
-    }
-
-    fn base_config_path() -> Result<Location, LocationError> {
-        Ok(Self::data_dir()?.push("base_config.json"))
-    }
-
-    async fn get_base_config() -> anyhow::Result<Option<BaseConfig>> {
-        let location = Self::base_config_path()?.ensure_parent_exists().await?;
-        if tokio::fs::try_exists(&location).await? {
-            let config = tokio::fs::read(&location).await?;
+    async fn get_base_config(location: &Path) -> Result<Option<BaseConfig>> {
+        if tokio::fs::try_exists(location).await? {
+            let config = tokio::fs::read(location).await?;
             let config: SavedConfig = serde_json::from_slice(&config)?;
             let credential = config
                 .key_source
@@ -102,8 +90,7 @@ impl Server {
         }
     }
 
-    async fn save_base_config(config: &BaseConfig) -> Result<()> {
-        let location = Self::base_config_path()?;
+    async fn save_base_config(location: &Path, config: &BaseConfig) -> Result<()> {
         let key_source = KeySource::generate_builtin()?;
         let config = SavedConfig {
             credential: key_source.encrypt_credential(&config.credential).await?,
@@ -116,10 +103,11 @@ impl Server {
     }
 
     async fn open_mls_server(
+        folder: &Path,
         verifier: TrustStoreVerifier,
         key_retriever: LocalKeyRetriever,
     ) -> Result<Arc<MlsServer>> {
-        let location = Self::data_dir()?.push("mls-store.sqlite");
+        let location = folder.join("mls-store.sqlite");
         let storage_provider = SqliteStorageProvider::open(location.as_path()).await?;
 
         let mls = MlsServer::new(storage_provider, verifier, key_retriever);
@@ -128,23 +116,38 @@ impl Server {
     }
 
     async fn start(config: ServerConfig) -> Result<Self> {
-        let base_config = Self::get_base_config()
+        let folder = Location::system_data_dir()?.push("server");
+        let socket = RpcServer::create_socket(config.addr).context("failed to create socket")?;
+        Self::start_internal(config, folder.as_path(), socket).await
+    }
+
+    #[cfg(feature = "testing")]
+    pub async fn start_in_folder(
+        folder: &Path,
+        socket: Socket,
+        cancel: CancellationToken,
+    ) -> Result<Self> {
+        let config = ServerConfig {
+            addr: socket.local_addr()?,
+            cancelation_token: cancel,
+        };
+        Self::start_internal(config, folder, socket).await
+    }
+
+    async fn start_internal(config: ServerConfig, folder: &Path, socket: Socket) -> Result<Self> {
+        tokio::fs::create_dir_all(folder).await?;
+        let config_path = folder.join("base_config.json");
+        let base_config = Self::get_base_config(&config_path)
             .await
             .context("error opening config")?;
 
-        // tracing::trace!("opening DB");
-        let db_path = Self::data_dir()?.push("db.sqlite");
-        tracing::trace!("opening server db: {db_path}");
-        // tracing::trace!("opening server store at: {}", &db_path);
+        let db_path = folder.join("db.sqlite");
+        tracing::trace!("opening server db: {}", db_path.display());
         let store = ServerStore::open(&db_path)
             .await
             .context("error opending server store")?;
 
         let tasks = TaskTracker::new();
-
-        // tracing::trace!("creating socket");
-
-        let socket = RpcServer::create_socket(config.addr).context("failed to create socket")?;
 
         let base_config = match base_config {
             Some(conf) => conf,
@@ -176,7 +179,7 @@ impl Server {
                     pseudo_data_seed,
                 };
 
-                Self::save_base_config(&conf).await?;
+                Self::save_base_config(&config_path, &conf).await?;
                 store
                     .trust_store_transactions
                     .store_checkpoint(&init_success.trust_store.export())
@@ -196,7 +199,7 @@ impl Server {
         let key_retriever =
             LocalKeyRetriever::new(trust_store.reader(), store.key_packages.clone());
 
-        let mls = Self::open_mls_server(verifier.clone(), key_retriever).await?;
+        let mls = Self::open_mls_server(folder, verifier.clone(), key_retriever).await?;
 
         let tls_verifier = TlsOptionalWrapper::new(verifier.session_or_agent().to_tls_verifier());
 

@@ -4,6 +4,8 @@ pub mod persistent;
 pub mod warnings;
 
 pub use first_connect::first_connect;
+#[cfg(feature = "testing")]
+pub use first_connect::first_connect_in_folder;
 
 pub enum Message {
     TrustStore(SubscriptionUpdate),
@@ -16,6 +18,8 @@ pub enum ConnectionMessage {
     Forward(Message),
     Error(anyhow::Error),
 }
+
+use std::path::Path;
 
 use anyhow::{Context, Result};
 use secrecy::SecretSlice;
@@ -54,6 +58,19 @@ pub struct ProfileState {
 }
 
 impl ProfileState {
+    #[cfg(feature = "testing")]
+    pub fn id(&self) -> Uuid {
+        self.id
+    }
+
+    #[cfg(feature = "testing")]
+    pub async fn close(self) {
+        if let ConnectionState::Active { cancel, .. } = &self.connection_state {
+            cancel.cancel();
+        }
+        self.client_store.close_handle().close().await;
+    }
+
     pub fn connect(&mut self) -> Result<mpsc::Receiver<Message>> {
         if matches!(self.health, ProfileHealth::TrustStoreMismatch) {
             anyhow::bail!("trust store mismatch, unlock the profile again");
@@ -351,12 +368,55 @@ async fn add(
     device_credential: Credential,
     trust_store: TrustStore,
 ) -> Result<ProfileState> {
+    add_internal(
+        files::data_dir()?.as_path(),
+        name,
+        username,
+        upstream_address,
+        password,
+        device_credential,
+        trust_store,
+    )
+    .await
+}
+
+#[cfg(feature = "testing")]
+pub async fn add_in_folder(
+    folder: &Path,
+    name: String,
+    username: String,
+    upstream_address: String,
+    password: SecretSlice<u8>,
+    device_credential: Credential,
+    trust_store: TrustStore,
+) -> Result<ProfileState> {
+    add_internal(
+        folder,
+        name,
+        username,
+        upstream_address,
+        password,
+        device_credential,
+        trust_store,
+    )
+    .await
+}
+
+async fn add_internal(
+    folder: &Path,
+    name: String,
+    username: String,
+    upstream_address: String,
+    password: SecretSlice<u8>,
+    device_credential: Credential,
+    trust_store: TrustStore,
+) -> Result<ProfileState> {
     let key_params = ArgonParams::strong();
     let (credential_key, database_key) = derive_profile_keys(&key_params, password.clone()).await?;
     let encrypted_device_credential = device_credential.export(&credential_key)?;
 
     let profile = Uuid::new_v4();
-    let client_store = files::open_db(profile, &database_key).await?;
+    let client_store = files::open_db(folder, profile, &database_key).await?;
     client_store
         .transaction_store()
         .store_checkpoint(&trust_store.export())
@@ -377,7 +437,7 @@ async fn add(
         key_params,
         device_credential: encrypted_device_credential,
     };
-    files::save_profile(profile, &file).await?;
+    files::save_profile(folder, profile, &file).await?;
     Ok(state)
 }
 
@@ -392,14 +452,31 @@ async fn derive_profile_keys(
 }
 
 pub async fn unlock(profile: Uuid, password: SecretSlice<u8>) -> Result<ProfileState> {
-    let file = files::load_profile(profile)
+    unlock_internal(files::data_dir()?.as_path(), profile, password).await
+}
+
+#[cfg(feature = "testing")]
+pub async fn unlock_in_folder(
+    folder: &Path,
+    profile: Uuid,
+    password: SecretSlice<u8>,
+) -> Result<ProfileState> {
+    unlock_internal(folder, profile, password).await
+}
+
+async fn unlock_internal(
+    folder: &Path,
+    profile: Uuid,
+    password: SecretSlice<u8>,
+) -> Result<ProfileState> {
+    let file = files::load_profile(folder, profile)
         .await?
         .context("Profile not found")?;
 
     let (credential_key, database_key) =
         derive_profile_keys(&file.key_params, password.clone()).await?;
     let device_credential = file.device_credential.decrypt(&credential_key)?;
-    let client_store = files::open_db(profile, &database_key).await?;
+    let client_store = files::open_db(folder, profile, &database_key).await?;
 
     let connection_info = ConnectionInfo {
         device_credential,
