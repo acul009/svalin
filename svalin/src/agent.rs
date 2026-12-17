@@ -1,8 +1,6 @@
 use std::{sync::Arc, time::Duration};
 
-use crate::shared::commands::subscribe_trust_store::{
-    SubscribeTrustStore, Update as TrustStoreUpdate,
-};
+use crate::shared::commands::subscribe_trust_store::SubscribeTrustStore;
 use crate::store::agent_store::AgentStore;
 use anyhow::{Context, Result, anyhow};
 use openmls_sqlx_storage::SqliteStorageProvider;
@@ -232,35 +230,11 @@ pub async fn update_trust_store(
     task_tracker: &TaskTracker,
 ) -> anyhow::Result<()> {
     let (ready_send, ready_recv) = oneshot::channel();
-    let (updates_send, mut updates_recv) = mpsc::channel(16);
-    let snapshot = trust_store.as_reader().snapshot();
-    let subscriber = SubscribeTrustStore::new(snapshot, store, updates_send, cancel);
+    let subscriber = SubscribeTrustStore::new(trust_store, store, None, ready_send, cancel);
 
     task_tracker.spawn(async move {
         if let Err(err) = connection.dispatch(subscriber).await {
             tracing::error!("Error updating trust store: {:#}\n{:?}", err, err);
-        }
-    });
-
-    task_tracker.spawn(async move {
-        let mut trust_store = trust_store;
-        let mut ready_send = Some(ready_send);
-        while let Some(update) = updates_recv.recv().await {
-            match update {
-                TrustStoreUpdate::Block(block) => trust_store.apply(block),
-                TrustStoreUpdate::Ready(digest) => {
-                    if digest != trust_store.as_reader().digest() {
-                        tracing::error!(
-                            "Trust store digest mismatch after initial synchronization"
-                        );
-                        break;
-                    }
-                    trust_store.enable_real_time_ratchet();
-                    if let Some(ready_send) = ready_send.take() {
-                        let _ = ready_send.send(());
-                    }
-                }
-            }
         }
     });
 

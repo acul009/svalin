@@ -8,7 +8,9 @@ pub use first_connect::first_connect;
 pub use first_connect::first_connect_in_folder;
 
 pub enum Message {
-    TrustStore(SubscriptionUpdate),
+    TrustStoreLoaded(TrustStoreReader),
+    TrustStoreReady,
+    TrustStoreUpdated,
     Persistent(persistent::Update),
     ConnectionClosed,
     PhaseChanged(ConnectionPhase),
@@ -24,6 +26,7 @@ use std::path::Path;
 
 use anyhow::{Context, Result};
 use secrecy::SecretSlice;
+use svalin_pki::secure_chain::ChainDigest;
 use svalin_pki::trust_store::TrustStore;
 use svalin_pki::trust_store::reader::TrustStoreReader;
 use svalin_pki::trust_store::writer::TrustStoreWriter;
@@ -32,28 +35,20 @@ use svalin_pki::{
 };
 use svalin_rpc::rpc::client::RpcClient;
 use svalin_rpc::rpc::connection::{Connection, direct_connection::DirectConnection};
-use tokio::sync::{mpsc, oneshot};
+use tokio::sync::{broadcast, mpsc, oneshot};
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
 use crate::shared::commands::get_user_credentials::GetUserCredential;
-use crate::shared::commands::subscribe_trust_store::{
-    SubscribeTrustStore, Update as SubscriptionUpdate,
-};
+use crate::shared::commands::subscribe_trust_store::SubscribeTrustStore;
 use crate::store::client_store::ClientStore;
-
-pub enum ProfileHealth {
-    Healthy,
-    TrustStoreMismatch,
-}
 
 pub struct ProfileState {
     id: Uuid,
-    health: ProfileHealth,
     connection_info: ConnectionInfo,
     connection_state: ConnectionState,
     client_store: ClientStore,
-    trust_store: TrustStoreWriter,
+    trust_store: TrustStoreReader,
     persistent: persistent::State,
     warnings: warnings::State,
 }
@@ -73,9 +68,6 @@ impl ProfileState {
     }
 
     pub fn connect(&mut self) -> Result<mpsc::Receiver<Message>> {
-        if matches!(self.health, ProfileHealth::TrustStoreMismatch) {
-            anyhow::bail!("trust store mismatch, unlock the profile again");
-        }
         if !matches!(self.connection_state, ConnectionState::Disconnected) {
             anyhow::bail!("already connecting");
         }
@@ -94,7 +86,6 @@ impl ProfileState {
             conn_send,
             self.connection_info.clone(),
             cancel,
-            self.trust_store.reader(),
             self.client_store.clone(),
         ));
 
@@ -102,41 +93,9 @@ impl ProfileState {
     }
 
     pub fn update(&mut self, update: Message) -> Result<()> {
-        if !matches!(self.health, ProfileHealth::Healthy) {
-            return Ok(());
-        }
-
         match update {
-            Message::TrustStore(SubscriptionUpdate::Block(block)) => {
-                self.trust_store.apply(block);
-                let devices = self.persistent.update_from_trust_store(
-                    self.trust_store.as_reader(),
-                    self.connection_info
-                        .device_credential
-                        .certificate()
-                        .issuer(),
-                );
-                for device in devices {
-                    self.warnings
-                        .update_device_warnings(&self.persistent, &device);
-                }
-            }
-            Message::TrustStore(SubscriptionUpdate::Ready(digest)) => {
-                // Only the dispatcher enables real-time checks so reconnects can replay older blocks.
-                let local_digest = self.trust_store.as_reader().digest();
-                if local_digest != digest {
-                    self.health = ProfileHealth::TrustStoreMismatch;
-                    tracing::error!(
-                        ?local_digest,
-                        subscription_digest = ?digest,
-                        "trust store digest mismatch after initial sync"
-                    );
-                    if let ConnectionState::Active { cancel, .. } = &self.connection_state {
-                        cancel.cancel();
-                    }
-                    self.connection_state = ConnectionState::Disconnected;
-                }
-            }
+            Message::TrustStoreLoaded(reader) => self.trust_store = reader,
+            Message::TrustStoreReady | Message::TrustStoreUpdated => self.refresh_devices(),
             Message::Persistent(update) => {
                 let device = self.persistent.update(update);
                 self.warnings
@@ -149,9 +108,22 @@ impl ProfileState {
             }
             Message::ConnectionClosed => {
                 self.connection_state = ConnectionState::Disconnected;
+                // Sync may have applied blocks before it failed.
+                self.refresh_devices();
             }
         }
         Ok(())
+    }
+
+    fn refresh_devices(&mut self) {
+        let devices = self.persistent.update_from_trust_store(
+            &self.trust_store,
+            self.connection_info.device_credential.certificate().issuer(),
+        );
+        for device in devices {
+            self.warnings
+                .update_device_warnings(&self.persistent, &device);
+        }
     }
 }
 
@@ -225,20 +197,26 @@ async fn connect_internal(
     send: mpsc::Sender<ConnectionMessage>,
     connection_info: ConnectionInfo,
     cancel: CancellationToken,
-    trust_store: TrustStoreReader,
     client_store: ClientStore,
 ) {
     async fn start_connection(
         send: mpsc::Sender<ConnectionMessage>,
         connection_info: ConnectionInfo,
         cancel: CancellationToken,
-        trust_store: TrustStoreReader,
         client_store: ClientStore,
     ) -> Result<()> {
+        let transactions = client_store.transaction_store();
+        let writer = transactions.read_trust_store().await?;
+        send.send(ConnectionMessage::Forward(Message::TrustStoreLoaded(
+            writer.reader(),
+        )))
+        .await
+        .map_err(|_| anyhow::anyhow!("connection closer stopped after loading trust store"))?;
+
         let rpc = RpcClient::connect(
             &connection_info.upstream_address,
             Some(&connection_info.device_credential),
-            TrustStoreVerifier::new(trust_store.clone())
+            TrustStoreVerifier::new(writer.reader())
                 .server_only()
                 .to_tls_verifier(),
             cancel.clone(),
@@ -255,12 +233,13 @@ async fn connect_internal(
         .await
         .map_err(|_| anyhow::anyhow!("connection closer stopped before trust store sync"))?;
 
-        let trust_store_snapshot = trust_store.snapshot();
-        let (subscription_send, mut subscription_recv) = mpsc::channel::<SubscriptionUpdate>(16);
+        let (trust_store_updates, mut updates) = broadcast::channel(16);
+        let (ready_send, ready_recv) = oneshot::channel();
         let subscription = SubscribeTrustStore::new(
-            trust_store_snapshot,
-            client_store.transaction_store().clone(),
-            subscription_send,
+            writer,
+            transactions.clone(),
+            Some(trust_store_updates.clone()),
+            ready_send,
             cancel.clone(),
         );
         let upstream = rpc.upstream_connection();
@@ -273,28 +252,28 @@ async fn connect_internal(
             }
         });
 
-        let (ready_send, ready_recv) = oneshot::channel();
-        let forward_send = send.clone();
-        tokio::spawn(async move {
-            let mut ready_send = Some(ready_send);
-            while let Some(update) = subscription_recv.recv().await {
-                let ready = matches!(update, SubscriptionUpdate::Ready(_));
-                let message = ConnectionMessage::Forward(Message::TrustStore(update));
-                if let Err(err) = forward_send.send(message).await {
-                    tracing::error!(%err, "failed to forward trust store update");
-                    break;
-                }
-                if ready {
-                    if let Some(sender) = ready_send.take() {
-                        let _ = sender.send(());
-                    }
-                }
-            }
-        });
-
         ready_recv
             .await
             .context("trust store subscription ended before initial sync completed")?;
+
+        send.send(ConnectionMessage::Forward(Message::TrustStoreReady))
+            .await
+            .map_err(|_| anyhow::anyhow!("connection closer stopped after trust store sync"))?;
+
+        let update_send = send.clone();
+        tokio::spawn(async move {
+            while let Some(update) = cancel.run_until_cancelled(updates.recv()).await {
+                match update {
+                    // A refresh reads the latest state even if we missed some digests.
+                    Ok(_) | Err(broadcast::error::RecvError::Lagged(_)) => {}
+                    Err(broadcast::error::RecvError::Closed) => break,
+                }
+                let message = ConnectionMessage::Forward(Message::TrustStoreUpdated);
+                if update_send.send(message).await.is_err() {
+                    break;
+                }
+            }
+        });
 
         send.send(ConnectionMessage::Forward(Message::PhaseChanged(
             ConnectionPhase::LoadingUserCredential,
@@ -321,6 +300,7 @@ async fn connect_internal(
             ConnectionPhase::Connected {
                 client: rpc,
                 credential: user_credential,
+                trust_store_updates,
             },
         )))
         .await
@@ -329,14 +309,7 @@ async fn connect_internal(
         Ok(())
     }
 
-    let result = start_connection(
-        send.clone(),
-        connection_info,
-        cancel.clone(),
-        trust_store,
-        client_store,
-    )
-    .await;
+    let result = start_connection(send.clone(), connection_info, cancel.clone(), client_store).await;
     if let Err(err) = result {
         cancel.cancel();
         if let Err(err) = send.send(ConnectionMessage::Error(err)).await {
@@ -361,6 +334,7 @@ pub enum ConnectionPhase {
     Connected {
         client: RpcClient,
         credential: Credential,
+        trust_store_updates: broadcast::Sender<ChainDigest>,
     },
     Disconnecting,
 }
@@ -529,11 +503,10 @@ async fn initialize(
 
     Ok(ProfileState {
         id,
-        health: ProfileHealth::Healthy,
         connection_info,
         connection_state: ConnectionState::Disconnected,
         client_store,
-        trust_store,
+        trust_store: trust_store.reader(),
         persistent,
         warnings,
     })

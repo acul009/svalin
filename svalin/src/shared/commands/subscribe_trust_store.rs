@@ -6,7 +6,7 @@ use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
 use svalin_pki::{
     secure_chain::{ChainDigest, CheckedBlock, UncheckedBlock},
-    trust_store::{self, TrustStore, reader::TrustStoreReader},
+    trust_store::{self, reader::TrustStoreReader, writer::TrustStoreWriter},
 };
 use svalin_rpc::rpc::{
     command::{dispatcher::CommandDispatcher, handler::CommandHandler},
@@ -14,17 +14,12 @@ use svalin_rpc::rpc::{
 };
 use tokio::{
     select,
-    sync::{broadcast, mpsc},
+    sync::{broadcast, oneshot},
 };
 use tokio_util::sync::CancellationToken;
 
 const CHECKPOINT_INTERVAL: u64 = 100;
 const COMMAND_KEY: &str = "update-trust-store";
-
-pub enum Update {
-    Block(CheckedBlock<trust_store::Transaction>),
-    Ready(ChainDigest),
-}
 
 #[derive(Serialize, Deserialize)]
 pub enum TrustStoreUpdate<'a> {
@@ -34,25 +29,28 @@ pub enum TrustStoreUpdate<'a> {
 }
 
 pub struct SubscribeTrustStore {
-    trust_store: TrustStore,
+    trust_store: TrustStoreWriter,
     store: Arc<TrustStoreTransactionStore>,
     start_sequence: u64,
-    updates: mpsc::Sender<Update>,
+    updates: Option<broadcast::Sender<ChainDigest>>,
+    ready: Option<oneshot::Sender<()>>,
     cancel: CancellationToken,
 }
 
 impl SubscribeTrustStore {
     pub fn new(
-        trust_store: TrustStore,
+        trust_store: TrustStoreWriter,
         store: Arc<TrustStoreTransactionStore>,
-        updates: mpsc::Sender<Update>,
+        updates: Option<broadcast::Sender<ChainDigest>>,
+        ready: oneshot::Sender<()>,
         cancel: CancellationToken,
     ) -> Self {
         Self {
-            start_sequence: trust_store.sequence(),
+            start_sequence: trust_store.as_reader().sequence(),
             trust_store,
             store,
             updates,
+            ready: Some(ready),
             cancel,
         }
     }
@@ -72,10 +70,9 @@ impl SubscribeTrustStore {
             .await
             .context("error writing block to db")?;
         *transactions_since_last_checkpoint += 1;
-        self.updates.send(Update::Block(block.clone())).await?;
         self.trust_store.apply(block);
         if *transactions_since_last_checkpoint >= CHECKPOINT_INTERVAL {
-            let checkpoint = self.trust_store.export();
+            let checkpoint = self.trust_store.as_reader().export();
             self.store
                 .store_checkpoint(&checkpoint)
                 .await
@@ -108,8 +105,7 @@ impl CommandDispatcher for SubscribeTrustStore {
             .await
             .context("failed to load transactions since last checkpoint")?;
 
-        // load all newer blocks from server
-        loop {
+        let server_digest = loop {
             let Some(update) = self
                 .cancel
                 .run_until_cancelled(session.read_object::<TrustStoreUpdate>())
@@ -117,6 +113,7 @@ impl CommandDispatcher for SubscribeTrustStore {
             else {
                 return Ok(());
             };
+
             match update? {
                 TrustStoreUpdate::Transaction(unchecked_block) => {
                     self.process_block(
@@ -126,21 +123,21 @@ impl CommandDispatcher for SubscribeTrustStore {
                     .await
                     .context("error processing old block from server")?;
                 }
-                TrustStoreUpdate::UpToDate(server_digest) => {
-                    if server_digest != self.trust_store.digest() {
-                        return Err(anyhow!("server sent wrong digest"));
-                    }
-                    break;
-                }
+                TrustStoreUpdate::UpToDate(digest) => break digest,
                 TrustStoreUpdate::Close => {
                     return Err(anyhow!("server closed while receiving old blocks"));
                 }
             }
-        }
+        };
 
-        let digest = self.trust_store.digest();
-        self.updates.send(Update::Ready(digest)).await?;
+        let digest = self.trust_store.as_reader().digest();
+        anyhow::ensure!(server_digest == digest, "server sent wrong digest");
         self.trust_store.enable_real_time_ratchet();
+        self.ready
+            .take()
+            .context("missing trust store readiness sender")?
+            .send(())
+            .map_err(|_| anyhow!("trust store readiness receiver dropped"))?;
         tracing::debug!("trust store subscriber is up to date");
 
         loop {
@@ -161,9 +158,12 @@ impl CommandDispatcher for SubscribeTrustStore {
                     )
                     .await
                     .context("error processing live block from server")?;
+                    if let Some(updates) = &self.updates {
+                        let _ = updates.send(self.trust_store.as_reader().digest());
+                    }
                 }
                 TrustStoreUpdate::UpToDate(_) => {
-                    return Err(anyhow!("server already sent up to date info"));
+                    return Err(anyhow!("server sent UpToDate twice"));
                 }
                 TrustStoreUpdate::Close => {
                     return Err(anyhow!("server closed trust store subscription"));
