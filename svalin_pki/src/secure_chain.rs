@@ -18,7 +18,7 @@ impl ChainDigest {
 }
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(transparent)]
-struct BlockDigest([u8; 32]);
+pub struct BlockDigest([u8; 32]);
 impl BlockDigest {
     fn empty() -> Self {
         Self([0; 32])
@@ -351,7 +351,7 @@ pub struct BlockData<T> {
 pub type UncheckedBlock<T> = SignedObject<BlockData<T>>;
 
 impl<T: Serialize> UncheckedBlock<T> {
-    fn digest(&self) -> BlockDigest {
+    pub fn digest(&self) -> BlockDigest {
         let serialized = rmp_serde::to_vec(&self).expect("serialization should not fail");
         BlockDigest(Sha512_256::digest(&serialized).into())
     }

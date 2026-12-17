@@ -1,11 +1,14 @@
 use std::sync::{Arc, RwLock};
 
 use crate::{
-    Certificate, CertificateChain, CertificateChainBuilder, RootCertificate, SpkiHash,
-    UnverifiedCertificateChain, secure_chain::ChainDigest,
+    Certificate, CertificateChain, CertificateChainBuilder, Credential, RootCertificate, SpkiHash,
+    UnverifiedCertificateChain,
+    secure_chain::{ChainDigest, CheckedBlock},
 };
 
-use super::{CompleteCertChainError, Exported, LoadCertChainError, TrustStore};
+use super::{
+    CompleteCertChainError, CreateBlockError, Exported, LoadCertChainError, Transaction, TrustStore,
+};
 
 #[derive(Clone, Debug)]
 pub struct TrustStoreReader {
@@ -13,6 +16,14 @@ pub struct TrustStoreReader {
 }
 
 impl TrustStoreReader {
+    pub fn create_add_block(
+        &self,
+        certificate: Certificate,
+        credential: &Credential,
+    ) -> Result<CheckedBlock<Transaction>, CreateBlockError> {
+        self.inner.read().unwrap().add(certificate, credential)
+    }
+
     /// Exports and re-imports the store, restoring the time ratchet as a fixed timestamp.
     /// Panics if the chain is empty or importing the exported state fails.
     pub fn snapshot(&self) -> TrustStore {

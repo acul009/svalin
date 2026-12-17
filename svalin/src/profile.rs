@@ -1,6 +1,7 @@
 mod files;
 pub mod first_connect;
 pub mod persistent;
+pub mod trust_store_client;
 pub mod warnings;
 
 pub use first_connect::first_connect;
@@ -26,7 +27,7 @@ use std::path::Path;
 
 use anyhow::{Context, Result};
 use secrecy::SecretSlice;
-use svalin_pki::secure_chain::ChainDigest;
+use svalin_pki::secure_chain::BlockDigest;
 use svalin_pki::trust_store::TrustStore;
 use svalin_pki::trust_store::reader::TrustStoreReader;
 use svalin_pki::trust_store::writer::TrustStoreWriter;
@@ -334,7 +335,7 @@ pub enum ConnectionPhase {
     Connected {
         client: RpcClient,
         credential: Credential,
-        trust_store_updates: broadcast::Sender<ChainDigest>,
+        trust_store_updates: broadcast::Sender<BlockDigest>,
     },
     Disconnecting,
 }

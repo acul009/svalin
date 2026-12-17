@@ -62,7 +62,7 @@ impl TrustStore {
     }
 
     pub fn add(
-        &mut self,
+        &self,
         certificate: Certificate,
         credential: &Credential,
     ) -> Result<CheckedBlock<Transaction>, CreateBlockError> {

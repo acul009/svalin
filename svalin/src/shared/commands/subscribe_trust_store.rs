@@ -5,7 +5,7 @@ use anyhow::{Context, anyhow};
 use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
 use svalin_pki::{
-    secure_chain::{ChainDigest, CheckedBlock, UncheckedBlock},
+    secure_chain::{BlockDigest, ChainDigest, CheckedBlock, UncheckedBlock},
     trust_store::{self, reader::TrustStoreReader, writer::TrustStoreWriter},
 };
 use svalin_rpc::rpc::{
@@ -32,7 +32,7 @@ pub struct SubscribeTrustStore {
     trust_store: TrustStoreWriter,
     store: Arc<TrustStoreTransactionStore>,
     start_sequence: u64,
-    updates: Option<broadcast::Sender<ChainDigest>>,
+    updates: Option<broadcast::Sender<BlockDigest>>,
     ready: Option<oneshot::Sender<()>>,
     cancel: CancellationToken,
 }
@@ -41,7 +41,7 @@ impl SubscribeTrustStore {
     pub fn new(
         trust_store: TrustStoreWriter,
         store: Arc<TrustStoreTransactionStore>,
-        updates: Option<broadcast::Sender<ChainDigest>>,
+        updates: Option<broadcast::Sender<BlockDigest>>,
         ready: oneshot::Sender<()>,
         cancel: CancellationToken,
     ) -> Self {
@@ -152,14 +152,15 @@ impl CommandDispatcher for SubscribeTrustStore {
 
             match update? {
                 TrustStoreUpdate::Transaction(unchecked_block) => {
+                    let digest = self.updates.as_ref().map(|_| unchecked_block.digest());
                     self.process_block(
                         unchecked_block.into_owned(),
                         &mut transactions_since_last_checkpoint,
                     )
                     .await
                     .context("error processing live block from server")?;
-                    if let Some(updates) = &self.updates {
-                        let _ = updates.send(self.trust_store.as_reader().digest());
+                    if let (Some(updates), Some(digest)) = (&self.updates, digest) {
+                        let _ = updates.send(digest);
                     }
                 }
                 TrustStoreUpdate::UpToDate(_) => {
