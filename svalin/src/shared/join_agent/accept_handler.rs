@@ -1,27 +1,17 @@
-use anyhow::Result;
+use crate::profile::trust_store_client::{TrustStoreClient, TrustStoreClientError};
 use async_trait::async_trait;
-use svalin_rpc::rpc::{command::handler::CommandHandler, session::Session};
-/*
-use svalin_pki::{
-    Certificate, CreateCertificateError, DeriveKeyError, ExportedPublicKey,
-    mls::{agent::CreateSvalinGroupError, key_package::KeyPackageError},
-};
+use svalin_pki::{Certificate, ExportedPublicKey};
 use svalin_rpc::{
     rpc::{
         command::{
             dispatcher::{DispatcherError, TakeableCommandDispatcher},
+            handler::CommandHandler,
         },
-        peer::Peer,
-        session::{SessionReadError, SessionWriteError},
+        peer::{Peer, WrongPeerTypeError},
+        session::{Session, SessionReadError, SessionWriteError},
     },
-    transport::{
-        aucpace_transport::{AucPaceClientError, AucPaceTransport},
-        session_transport::SessionTransport,
-        tls_transport::TlsClientError,
-    },
+    transport::aucpace_transport::{AucPaceClientError, AucPaceTransport},
 };
-use crate::client::{Client, add_agent::AddToTrustStoreError};
-*/
 use tokio::{io::copy_bidirectional, select};
 use tokio_util::sync::CancellationToken;
 
@@ -85,49 +75,33 @@ impl CommandHandler for JoinAcceptHandler {
     }
 }
 
-/* Legacy client enrollment
 #[derive(Debug, thiserror::Error)]
 pub enum AcceptJoinError {
-    #[error("Session read error: {0}")]
-    SessionReadError(#[from] SessionReadError),
-    #[error("Session write error: {0}")]
-    SessionWriteError(#[from] SessionWriteError),
-    #[error("Agent not found")]
+    #[error("agent not found")]
     AgentNotFound,
-    #[error("Agent did not aknowledge connection")]
-    NotAknowledged,
-    #[error("Recv error: {0}")]
-    RecvError(#[from] tokio::sync::oneshot::error::RecvError),
-    #[error("TLS client error: {0}")]
-    TlsClientError(#[from] TlsClientError),
-    #[error("Derive key error: {0}")]
-    DeriveKeyError(#[from] DeriveKeyError),
-    #[error("Confirm code mismatch")]
+    #[error("confirmation code did not match")]
     ConfirmCodeMismatch,
-    #[error("error creating agent certificate: {0}")]
-    CreateCertificateError(#[from] CreateCertificateError),
-    #[error("error verifying key package: {0}")]
-    KeyPackageError(#[from] KeyPackageError),
-    #[error("user seems to have aborted this join process")]
-    Aborted,
-    #[error("error establishing encrypted tunnel: {0}")]
-    AucPaceError(#[from] AucPaceClientError),
-    #[error("error creating device group: {0}")]
-    CreateDeviceGroupError(CreateSvalinGroupError<anyhow::Error>),
-    #[error("error adding agent to trust store: {0}")]
-    AddToTrustStoreError(#[from] AddToTrustStoreError),
+    #[error("failed to establish encrypted tunnel: {0}")]
+    AucPace(#[source] AucPaceClientError),
+    #[error("failed to read enrollment message: {0}")]
+    SessionRead(#[from] SessionReadError),
+    #[error("failed to write enrollment message: {0}")]
+    SessionWrite(#[from] SessionWriteError),
+    #[error("missing upstream certificate: {0}")]
+    UpstreamCertificate(#[from] WrongPeerTypeError),
+    #[error("failed to register agent: {0}")]
+    Registration(#[from] TrustStoreClientError),
 }
 
-pub struct AcceptJoin<'a> {
+pub struct AcceptJoin {
     pub join_code: String,
     pub confirm_code: String,
-    pub client: &'a Client,
+    pub client: TrustStoreClient,
 }
 
-impl<'a> TakeableCommandDispatcher for AcceptJoin<'a> {
+impl TakeableCommandDispatcher for AcceptJoin {
     type Output = Certificate;
     type InnerError = AcceptJoinError;
-
     type Request = ();
 
     fn key() -> String {
@@ -141,102 +115,39 @@ impl<'a> TakeableCommandDispatcher for AcceptJoin<'a> {
     async fn dispatch(
         self,
         session: &mut Option<Session>,
-    ) -> Result<Self::Output, DispatcherError<Self::InnerError>> {
-        if let Some(mut session) = session.take() {
-            // Sending join code to server
-            session
-                .write_object(&self.join_code)
-                .await
-                .map_err(AcceptJoinError::SessionWriteError)?;
-
-            // If the server sends back ok, it has found an agent with the given join code.
-            // After this point the connection will be patched through to the agent,
-            // so at this point we have a direct (but insecure) connection to the agent.
-            let found: std::result::Result<(), ()> = session
-                .read_object()
-                .await
-                .map_err(AcceptJoinError::SessionReadError)?;
-            if let Err(()) = found {
-                return Err(AcceptJoinError::AgentNotFound.into());
-            }
-
-            // Now , we can open an encrypted tunnel using
-            // AucPace to ensure security even with this relatively insecure short code.
-
-            let (transport, _) = session.destructure();
-            let transport = AucPaceTransport::client(transport, self.confirm_code.into_bytes())
-                .await
-                .map_err(AcceptJoinError::AucPaceError)?;
-
-            handle_agent_enroll(transport, self.client)
-                .await
-                .map_err(DispatcherError::Other)
-        } else {
-            Err(DispatcherError::NoneSession)
-        }
+    ) -> Result<Certificate, DispatcherError<Self::InnerError>> {
+        let session = session.take().ok_or(DispatcherError::NoneSession)?;
+        self.enroll(session).await.map_err(DispatcherError::Other)
     }
 }
 
-async fn handle_agent_enroll(
-    transport: AucPaceTransport<Box<dyn SessionTransport>>,
-    client: &Client,
-) -> Result<Certificate, AcceptJoinError> {
-    let mut session_e2e = Session::new(Box::new(transport), Peer::Anonymous);
-    tracing::trace!("created encrypted session with agent");
+impl AcceptJoin {
+    async fn enroll(self, mut session: Session) -> Result<Certificate, AcceptJoinError> {
+        session.write_object(&self.join_code).await?;
+        let found: Result<(), ()> = session.read_object().await?;
+        found.map_err(|()| AcceptJoinError::AgentNotFound)?;
 
-    // At this point we have a secure channel to the agent.
-    // The first order of business is creating a certificate for the agent
-    // and providing the agent with the root and upstream certificates.
+        let (transport, _) = session.destructure();
+        let transport = AucPaceTransport::client(transport, self.confirm_code.into_bytes())
+            .await
+            .map_err(|err| match err {
+                AucPaceClientError::WrongPassword => AcceptJoinError::ConfirmCodeMismatch,
+                other => AcceptJoinError::AucPace(other),
+            })?;
+        let mut agent = Session::new(Box::new(transport), Peer::Anonymous);
 
-    let public_key: ExportedPublicKey = session_e2e.read_object().await?;
-    tracing::trace!("received public key: {:?}", public_key);
+        let public_key: ExportedPublicKey = agent.read_object().await?;
+        let upstream = self.client.upstream_certificate()?;
+        let certificate = self.client.add_agent(&public_key).await?;
+        let trust_store = self.client.trust_store();
 
-    // Creating certificate for agent
-    let agent_cert = client
-        .user_credential()
-        .create_agent_certificate_for_key(&public_key)?;
-
-    tracing::trace!("created agent certificate, sending to agent");
-
-    // Sending all 3 required certificates to the agent
-    session_e2e.write_object(agent_cert.as_unverified()).await?;
-    session_e2e
-        .write_object(client.root_certificate().as_unverified())
-        .await?;
-    session_e2e
-        .write_object(client.upstream_certificate().as_unverified())
-        .await?;
-    let exported = client.trust_store().read().unwrap().export();
-    session_e2e.write_object(&exported).await?;
-
-    // tracing::trace!("creating mls group for agent");
-
-    // // Now the agent has it's credentials to both connect to the server and work with MLS.
-    // // The next step here is to create an MLS group to both distribute system reports from the agent
-    // // as well as record who has access to the system.
-    // let mls = client.mls();
-
-    // let agent_key_package: UnverifiedKeyPackage = session_e2e.read_object().await?;
-
-    // let new_group = mls
-    //     .create_device_group(agent_cert.clone(), agent_key_package)
-    //     .await
-    //     .map_err(AcceptJoinError::CreateDeviceGroupError)?;
-
-    tracing::trace!("adding agent to trust store");
-
-    let trust_result = client.add_cert_to_trust_store(agent_cert.clone()).await;
-
-    tracing::trace!("upload finished, sending confirmation to agent");
-
-    match trust_result {
-        Ok(_) => session_e2e.write_object::<Result<(), ()>>(&Ok(())).await?,
-        Err(e) => {
-            let _ = session_e2e.write_object::<Result<(), ()>>(&Err(())).await;
-            return Err(e.into());
-        }
+        agent.write_object(certificate.as_unverified()).await?;
+        agent
+            .write_object(trust_store.root().as_unverified())
+            .await?;
+        agent.write_object(upstream.as_unverified()).await?;
+        agent.write_object(&trust_store.export()).await?;
+        agent.write_object(&Ok::<(), ()>(())).await?;
+        Ok(certificate)
     }
-
-    Ok(agent_cert)
 }
-*/
