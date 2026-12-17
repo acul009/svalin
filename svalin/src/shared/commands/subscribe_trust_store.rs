@@ -165,7 +165,9 @@ impl CommandDispatcher for SubscribeTrustStore {
                 TrustStoreUpdate::UpToDate(_) => {
                     return Err(anyhow!("server already sent up to date info"));
                 }
-                TrustStoreUpdate::Close => return Ok(()),
+                TrustStoreUpdate::Close => {
+                    return Err(anyhow!("server closed trust store subscription"));
+                }
             }
         }
     }

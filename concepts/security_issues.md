@@ -98,15 +98,21 @@ A trust-store subscription or receiving-task failure during initial catch-up or 
 
 ## SEC-007b: Client trust synchronization can stop without closing the connection
 
-**Status:** Open; confirmed by source inspection. Client instance of the former SEC-007.
+**Status:** Solved for server-initiated subscription closure. Unexpected task termination remains open.
 
-**Affected code:** [`ProfileState`, `connect_internal_1`, and the update mapping task](../svalin/src/profile.rs), and [`SubscribeTrustStore`](../svalin/src/shared/commands/subscribe_trust_store.rs).
+**Affected code:** [`connect_internal` and `connection_closer`](../svalin/src/profile.rs) and [`SubscribeTrustStore`](../svalin/src/shared/commands/subscribe_trust_store.rs).
 
-The client connection task logs subscription errors and sends a disconnected-state update. The mapping task stops when the subscription channel closes or forwarding to the profile fails. These paths do not explicitly sever the underlying connection; changing the profile's displayed connection state does not enforce connection shutdown. Trust synchronization can therefore stop while the connection remains open with stale trust state.
+A server could send `TrustStoreUpdate::Close` during live synchronization and leave the rest of the connection running with stale trust data. The subscriber previously returned success, so the connection supervisor received no error.
 
-### Intended fix
+### Resolution and regression check
 
-A trust-store subscription, mapping-task, or profile update-processing failure during initial catch-up or live updates must sever the client's underlying open connection and stop its dependent tasks. This includes validation, digest mismatch, persistence, transport, and update-delivery failures. Logging an error, closing only the subscription RPC stream, or marking the profile disconnected is insufficient. Unexpected subscription termination must also trigger shutdown. Reconnection must establish trust synchronization again before normal operation resumes.
+Only local cancellation may end the subscription successfully. During live sync the client sends `()` to request a graceful stop. A server-sent `Close` must return an error during both catch-up and live sync. The dispatcher reports `ConnectionMessage::Error` to `connection_closer`, which cancels dependent tasks and gives them up to five seconds to drain. It then closes the underlying QUIC connection before reporting `ConnectionClosed`.
+
+To check for regression, keep a second connection handle and a channel sender alive while the server closes only the subscription. Verify that the server observes the QUIC connection closing and that dependent client tasks stop.
+
+### Remaining risk
+
+A subscriber or forwarding task can still panic without sending an error. Unexpected task termination must also trigger connection shutdown. Reconnection must synchronize trust before normal operation resumes.
 
 ## SEC-008: Established connections are not revalidated for each command
 

@@ -15,6 +15,7 @@ pub enum Message {
 }
 
 pub enum ConnectionMessage {
+    Upstream(DirectConnection),
     Forward(Message),
     Error(anyhow::Error),
 }
@@ -30,7 +31,7 @@ use svalin_pki::{
     ArgonParams, CertificateType, Credential, EncryptionKey, Limit, TrustStoreVerifier, Verifier,
 };
 use svalin_rpc::rpc::client::RpcClient;
-use svalin_rpc::rpc::connection::Connection;
+use svalin_rpc::rpc::connection::{Connection, direct_connection::DirectConnection};
 use tokio::sync::{mpsc, oneshot};
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
@@ -159,14 +160,16 @@ async fn connection_closer(
     super_send: mpsc::Sender<Message>,
     cancel: CancellationToken,
 ) {
+    let mut upstream = None;
     loop {
         tokio::select! {
             _ = super_send.closed() => {
                 cancel.cancel();
-                return;
+                break;
             }
             _ = cancel.cancelled() => break,
             message = connection_recv.recv() => match message {
+                Some(ConnectionMessage::Upstream(connection)) => upstream = Some(connection),
                 Some(ConnectionMessage::Forward(message)) => {
                     if let Err(err) = super_send.send(message).await {
                         tracing::error!(%err, "failed to forward connection message");
@@ -182,16 +185,17 @@ async fn connection_closer(
         }
     }
 
-    if let Err(err) = super_send
-        .send(Message::PhaseChanged(ConnectionPhase::Disconnecting))
-        .await
-    {
-        tracing::error!(%err, "failed to send Disconnecting");
-    }
-
     let drain = async {
+        if let Err(err) = super_send
+            .send(Message::PhaseChanged(ConnectionPhase::Disconnecting))
+            .await
+        {
+            tracing::error!(%err, "failed to send Disconnecting");
+        }
+
         while let Some(message) = connection_recv.recv().await {
             match message {
+                ConnectionMessage::Upstream(connection) => upstream = Some(connection),
                 ConnectionMessage::Forward(message) => {
                     if let Err(err) = super_send.send(message).await {
                         tracing::error!(%err, "failed to forward connection message");
@@ -206,6 +210,10 @@ async fn connection_closer(
 
     if tokio::time::timeout(std::time::Duration::from_secs(5), drain).await.is_err() {
         tracing::error!("timed out draining connection messages");
+    }
+
+    if let Some(connection) = upstream {
+        connection.close(0u32.into(), b"graceful shutdown, goodbye");
     }
 
     if let Err(err) = super_send.send(Message::ConnectionClosed).await {
@@ -236,6 +244,10 @@ async fn connect_internal(
             cancel.clone(),
         )
         .await?;
+
+        send.send(ConnectionMessage::Upstream(rpc.upstream_connection()))
+            .await
+            .map_err(|_| anyhow::anyhow!("connection closer stopped during connect"))?;
 
         send.send(ConnectionMessage::Forward(Message::PhaseChanged(
             ConnectionPhase::SynchronizingTrustStore,

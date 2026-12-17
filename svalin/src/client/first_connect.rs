@@ -1,6 +1,5 @@
 use std::fmt::Debug;
 use std::sync::{Arc, RwLock};
-use std::time::Duration;
 
 use anyhow::{Context, Result};
 use secrecy::SecretSlice;
@@ -100,7 +99,7 @@ impl Init {
             .await
             .context("failed to initialize server certificate")?;
 
-        self.client.close(Duration::from_secs(1)).await?;
+        self.client.close();
         tracing::trace!("init done, starting first login");
 
         tokio::time::sleep(INIT_SERVER_SHUTDOWN_COUNTDOWN).await;

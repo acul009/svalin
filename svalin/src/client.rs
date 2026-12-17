@@ -115,16 +115,11 @@ impl Client {
         tracing::trace!("waiting for client background tasks to shut down...");
 
         let result = timeout(timeout_duration, self.background_tasks.wait()).await;
-        tracing::trace!("waiting for client rpc to shut down...");
-
-        let result2 = self.rpc.close(timeout_duration).await;
+        self.rpc.close();
 
         tracing::trace!("finished controlled client shutdown!");
 
-        match result {
-            Err(e) => Err(e),
-            Ok(()) => result2,
-        }
+        result
     }
 }
 

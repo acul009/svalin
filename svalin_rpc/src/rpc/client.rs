@@ -6,8 +6,7 @@ use quinn::{
     TransportConfig, VarInt, crypto::rustls::QuicClientConfig, rustls::crypto::CryptoProvider,
 };
 use svalin_pki::Credential;
-use tokio::time::{error::Elapsed, timeout};
-use tokio_util::{sync::CancellationToken, task::TaskTracker};
+use tokio_util::sync::CancellationToken;
 
 use super::{
     command::handler::HandlerCollection,
@@ -17,7 +16,6 @@ use super::{
 pub struct RpcClient {
     connection: DirectConnection,
     cancel: CancellationToken,
-    tasks: TaskTracker,
 }
 
 impl RpcClient {
@@ -81,7 +79,6 @@ impl RpcClient {
         Ok(Self {
             connection: direct_connection,
             cancel,
-            tasks: TaskTracker::new(),
         })
     }
 
@@ -89,16 +86,10 @@ impl RpcClient {
         self.connection.clone()
     }
 
-    pub async fn close(&self, timeout_duration: Duration) -> Result<(), Elapsed> {
+    pub fn close(&self) {
         self.cancel.cancel();
-        self.tasks.close();
-
-        let result = timeout(timeout_duration, self.tasks.wait()).await;
-
         self.connection
             .close(0u32.into(), b"graceful shutdown, goodbye");
-
-        result
     }
 
     pub async fn cancel_token(&self) -> CancellationToken {

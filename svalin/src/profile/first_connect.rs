@@ -96,7 +96,7 @@ impl Init {
             .await
             .context("failed to initialize server")?;
 
-        self.client.close(Duration::from_secs(1)).await?;
+        self.client.close();
         tokio::time::sleep(Duration::from_secs(3)).await;
 
         let trust_store = TrustStoreWriter::from_trust_store(init_data.trust_store);
@@ -146,9 +146,8 @@ impl Login {
             totp,
         };
         let result = self.client.upstream_connection().dispatch(command).await;
-        let closed = self.client.close(Duration::from_secs(1)).await;
+        self.client.close();
         let data = result.context("failed to log in")?;
-        closed?;
 
         if let Some(expected) = self.expected_digest {
             anyhow::ensure!(
