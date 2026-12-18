@@ -1,13 +1,16 @@
 mod connection;
+mod device;
 mod files;
 pub mod first_connect;
 pub mod persistent;
+mod server;
 pub mod trust_store_client;
 pub mod warnings;
 
 pub use first_connect::first_connect;
 #[cfg(feature = "testing")]
 pub use first_connect::first_connect_in_folder;
+pub use server::Server;
 
 pub enum Message {
     TrustStoreLoaded(TrustStoreReader),
@@ -27,9 +30,9 @@ use svalin_pki::trust_store::TrustStore;
 use svalin_pki::trust_store::reader::TrustStoreReader;
 use svalin_pki::trust_store::writer::TrustStoreWriter;
 use svalin_pki::{
-    ArgonParams, CertificateType, Credential, EncryptionKey, TrustStoreVerifier, Verifier,
+    ArgonParams, CertificateType, Credential, EncryptionKey, SpkiHash, TrustStoreVerifier, Verifier,
 };
-use svalin_rpc::rpc::{client::RpcClient, connection::direct_connection::DirectConnection};
+use svalin_rpc::rpc::client::RpcClient;
 use tokio::sync::{broadcast, mpsc};
 use tokio_util::sync::CancellationToken;
 use trust_store_client::TrustStoreClient;
@@ -46,6 +49,8 @@ pub struct ProfileState {
     persistent: persistent::State,
     warnings: warnings::State,
 }
+
+pub struct Device<'a>(&'a ProfileState, SpkiHash);
 
 #[derive(Clone)]
 pub struct ConnectionInfo {
@@ -77,7 +82,26 @@ pub struct Connected {
     trust_store_updates: broadcast::Sender<BlockDigest>,
 }
 
+impl Connected {
+    fn trust_store_client(&self, reader: TrustStoreReader) -> TrustStoreClient {
+        TrustStoreClient::new(
+            self.client.upstream_connection(),
+            reader,
+            self.credential.clone(),
+            self.trust_store_updates.subscribe(),
+        )
+    }
+}
+
 impl ProfileState {
+    pub fn server(&self) -> Server<'_> {
+        Server(self)
+    }
+
+    pub fn device(&self, hash: SpkiHash) -> Device<'_> {
+        Device(self, hash)
+    }
+
     #[cfg(feature = "testing")]
     pub fn id(&self) -> Uuid {
         self.id
@@ -100,18 +124,11 @@ impl ProfileState {
         }
     }
 
-    pub fn connection(&self) -> Option<DirectConnection> {
-        Some(self.connected()?.client.upstream_connection())
-    }
-
     pub fn trust_store_client(&self) -> Option<TrustStoreClient> {
-        let connected = self.connected()?;
-        Some(TrustStoreClient::new(
-            connected.client.upstream_connection(),
-            self.trust_store.clone(),
-            connected.credential.clone(),
-            connected.trust_store_updates.subscribe(),
-        ))
+        Some(
+            self.connected()?
+                .trust_store_client(self.trust_store.clone()),
+        )
     }
 
     pub fn connect(&mut self) -> Result<mpsc::Receiver<Message>> {
