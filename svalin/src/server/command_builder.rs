@@ -26,6 +26,7 @@ use crate::{
         list_user_sessions::ListUserSessionsHandler,
         login::LoginHandler,
         public_server_status::{PublicStatus, PublicStatusHandler},
+        submit_trust_store_block::SubmitTrustStoreBlockHandler,
         subscribe_trust_store::SubscribeTrustStoreHandler,
         update_mls::UpdateMlsHandler,
     },
@@ -103,9 +104,17 @@ impl RpcCommandBuilder for SvalinCommandBuilder {
             .add(client_sender)
             .add(SubscribeTrustStoreHandler::new(
                 self.trust_store.reader(),
-                trust_store_updates,
+                trust_store_updates.clone(),
                 self.store.trust_store_transactions.clone(),
-            ));
+            ))
+            .add(
+                SubmitTrustStoreBlockHandler::new(
+                    self.trust_store,
+                    self.store.trust_store_transactions.clone(),
+                    trust_store_updates,
+                )
+                .await?,
+            );
 
         Ok(commands)
     }

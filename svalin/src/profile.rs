@@ -43,6 +43,7 @@ use uuid::Uuid;
 use crate::shared::commands::get_user_credentials::GetUserCredential;
 use crate::shared::commands::subscribe_trust_store::SubscribeTrustStore;
 use crate::store::client_store::ClientStore;
+use self::trust_store_client::TrustStoreClient;
 
 pub struct ProfileState {
     id: Uuid,
@@ -66,6 +67,30 @@ impl ProfileState {
             cancel.cancel();
         }
         self.client_store.close_handle().close().await;
+    }
+
+    fn connected(&self) -> Option<&Connected> {
+        match &self.connection_state {
+            ConnectionState::Active {
+                phase: ConnectionPhase::Connected(connected),
+                ..
+            } => Some(connected),
+            _ => None,
+        }
+    }
+
+    pub fn connection(&self) -> Option<DirectConnection> {
+        Some(self.connected()?.client.upstream_connection())
+    }
+
+    pub fn trust_store_client(&self) -> Option<TrustStoreClient> {
+        let connected = self.connected()?;
+        Some(TrustStoreClient::new(
+            connected.client.upstream_connection(),
+            self.trust_store.clone(),
+            connected.credential.clone(),
+            connected.trust_store_updates.subscribe(),
+        ))
     }
 
     pub fn connect(&mut self) -> Result<mpsc::Receiver<Message>> {
@@ -298,11 +323,11 @@ async fn connect_internal(
         // TODO: Initialize and spawn the remaining background jobs.
 
         send.send(ConnectionMessage::Forward(Message::PhaseChanged(
-            ConnectionPhase::Connected {
+            ConnectionPhase::Connected(Connected {
                 client: rpc,
                 credential: user_credential,
                 trust_store_updates,
-            },
+            }),
         )))
         .await
         .map_err(|_| anyhow::anyhow!("connection closer stopped before reporting Connected"))?;
@@ -332,12 +357,14 @@ pub enum ConnectionPhase {
     SynchronizingTrustStore,
     LoadingUserCredential,
     StartingBackgroundJobs,
-    Connected {
-        client: RpcClient,
-        credential: Credential,
-        trust_store_updates: broadcast::Sender<BlockDigest>,
-    },
+    Connected(Connected),
     Disconnecting,
+}
+
+pub struct Connected {
+    client: RpcClient,
+    credential: Credential,
+    trust_store_updates: broadcast::Sender<BlockDigest>,
 }
 
 #[derive(Clone)]

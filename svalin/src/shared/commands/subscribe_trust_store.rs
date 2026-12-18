@@ -18,7 +18,7 @@ use tokio::{
 };
 use tokio_util::sync::CancellationToken;
 
-const CHECKPOINT_INTERVAL: u64 = 100;
+pub(super) const CHECKPOINT_INTERVAL: u64 = 100;
 const COMMAND_KEY: &str = "update-trust-store";
 
 #[derive(Serialize, Deserialize)]

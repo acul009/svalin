@@ -2,16 +2,17 @@ use std::time::Duration;
 
 use svalin_pki::{
     Certificate, CreateCertificateError, Credential, ExportedPublicKey,
-    secure_chain::{BlockDigest, UncheckedBlock},
-    trust_store::{CreateBlockError, Transaction, reader::TrustStoreReader},
+    secure_chain::BlockDigest,
+    trust_store::{CreateBlockError, reader::TrustStoreReader},
 };
 use svalin_rpc::rpc::{
-    command::dispatcher::CommandDispatcher,
     connection::{Connection, ConnectionDispatchError, direct_connection::DirectConnection},
     peer::WrongPeerTypeError,
-    session::{Session, SessionReadError},
+    session::SessionReadError,
 };
 use tokio::{sync::broadcast, time::timeout};
+
+use crate::shared::commands::submit_trust_store_block::SubmitTrustStoreBlock;
 
 #[derive(Debug, thiserror::Error)]
 pub enum TrustStoreClientError {
@@ -90,25 +91,5 @@ impl TrustStoreClient {
             }
         })
         .await?
-    }
-}
-
-struct SubmitTrustStoreBlock(UncheckedBlock<Transaction>);
-
-impl CommandDispatcher for SubmitTrustStoreBlock {
-    type Request = UncheckedBlock<Transaction>;
-    type Output = Result<(), String>;
-    type Error = SessionReadError;
-
-    fn key() -> String {
-        "submit-trust-store-block".into()
-    }
-
-    fn get_request(&self) -> &Self::Request {
-        &self.0
-    }
-
-    async fn dispatch(self, session: &mut Session) -> Result<Self::Output, Self::Error> {
-        session.read_object().await
     }
 }

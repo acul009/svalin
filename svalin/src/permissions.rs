@@ -15,6 +15,7 @@ use crate::{
         list_user_sessions::ListUserSessionsHandler,
         public_server_status::PublicStatusHandler,
         recreate_device_group::RecreateDeviceGroupHandler,
+        submit_trust_store_block::SubmitTrustStoreBlockHandler,
         request_system_report::RequestSystemReportHandler, update_agent::UpdateAgentHandler,
         update_mls::UpdateMlsHandler, subscribe_trust_store::SubscribeTrustStoreHandler,
     },
@@ -131,6 +132,12 @@ impl From<&PermissionPrecursor<UpdateAgentHandler>> for Permission {
 
 impl From<&PermissionPrecursor<RecreateDeviceGroupHandler>> for Permission {
     fn from(_value: &PermissionPrecursor<RecreateDeviceGroupHandler>) -> Self {
+        Permission::SessionOnly
+    }
+}
+
+impl From<&PermissionPrecursor<SubmitTrustStoreBlockHandler>> for Permission {
+    fn from(_value: &PermissionPrecursor<SubmitTrustStoreBlockHandler>) -> Self {
         Permission::SessionOnly
     }
 }

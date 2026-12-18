@@ -112,7 +112,7 @@ async fn connect() -> Result<()> {
             }
             let connected = matches!(
                 message,
-                Message::PhaseChanged(ConnectionPhase::Connected { .. })
+                Message::PhaseChanged(ConnectionPhase::Connected(_))
             );
             profile.update(message)?;
             if connected {

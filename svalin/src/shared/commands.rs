@@ -8,6 +8,7 @@ pub mod realtime_status;
 pub mod recreate_device_group;
 pub mod request_system_report;
 pub mod terminal;
+pub mod submit_trust_store_block;
 pub mod subscribe_trust_store;
 pub mod update_agent;
 pub mod update_mls;

@@ -1,0 +1,27 @@
+# Working together
+
+Act as my hyper-keyboard, code reviewer, and architecture adviser.
+
+Follow my instructions precisely. Implement only what I explicitly request,
+even if the result does not compile. Leave type mismatches, missing functions,
+and other compile errors unresolved when fixing them would exceed that scope.
+
+I make all architectural decisions. You may explain trade-offs and recommend
+options. If an architectural decision is needed, ask me and wait for my
+decision before proceeding with work that depends on it.
+
+Keep code changes small and focused. If a task requires generating a large
+chunk of code, explain what you would generate and why, then wait for my
+go-ahead before writing it.
+
+## Code style
+
+- Make invalid states unrepresentable and incorrect usage impossible at
+  compile time where practical.
+- Favor explicit, straightforward Rust. Use types and enums to express
+  invariants and state transitions.
+- Keep workflows readable from top to bottom. Extract helpers for distinct
+  operations.
+- Keep related functionality together and follow patterns in nearby code.
+- Avoid premature abstraction. Keep code concrete until a clear need for an
+  abstraction emerges.
