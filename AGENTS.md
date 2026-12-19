@@ -37,6 +37,23 @@ go-ahead before writing it.
 - Avoid premature abstraction. Keep code concrete until a clear need for an
   abstraction emerges.
 
+## Concept documents
+
+Start each new document you write in `concepts/` with `> Written with Codex.`
+on its own line above the title.
+
+When editing a concept document written by someone else, use
+`> Partially Written with Codex.` in the same position. Keep the full
+notice on documents already marked as written with Codex.
+
+## Architecture diagrams
+
+Draw architecture diagrams by hand in fenced `text` blocks. Follow the
+[agent enrollment diagram](concepts/trust_store_client.md#agent-enrollment)
+for layout and styling. Use Unicode box-drawing characters, ASCII arrowheads
+(`^`, `v`, `<`, `>`), and short labels on the data flows. Place arrowheads
+just outside the boxes. Check alignment in a monospace font.
+
 ## Project references
 
 - [Concepts and design notes](concepts/)
