@@ -3,15 +3,14 @@ use svalin_pki::Certificate;
 use svalin_rpc::rpc::connection::Connection;
 
 use super::ProfileState;
-use crate::shared::join_agent::accept_handler::AcceptJoin;
+use crate::shared::join_agent::{JoinCode, accept_handler::AcceptJoin};
 
 pub struct Server<'a>(pub(super) &'a ProfileState);
 
 impl Server<'_> {
     pub fn add_agent_with_code(
         &self,
-        join_code: String,
-        confirm_code: String,
+        join_code: JoinCode,
     ) -> impl Future<Output = Result<Certificate>> + Send + 'static {
         let session = self.0.connected().map(|connected| {
             let connection = connected.client.upstream_connection();
@@ -22,11 +21,7 @@ impl Server<'_> {
         async move {
             let (connection, client) = session.context("profile is not connected")?;
             let certificate = connection
-                .dispatch(AcceptJoin {
-                    join_code,
-                    confirm_code,
-                    client,
-                })
+                .dispatch(AcceptJoin { join_code, client })
                 .await?;
             Ok(certificate)
         }

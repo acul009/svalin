@@ -48,7 +48,7 @@ impl RpcCommandBuilder for SvalinCommandBuilder {
         let commands = HandlerCollection::new(permission_handler);
         let (trust_store_updates, _) = broadcast::channel(100);
 
-        let join_manager = crate::shared::join_agent::ServerJoinManager::new();
+        let (join_request, join_accept) = crate::shared::join_agent::handlers();
 
         let agent_sender = with_agent::MessageSender::new(self.store.messages.clone());
         let client_sender =
@@ -83,8 +83,8 @@ impl RpcCommandBuilder for SvalinCommandBuilder {
             .add(ListUserSessionsHandler {
                 session_store: self.store.sessions.clone(),
             })
-            .add(join_manager.create_request_handler())
-            .add(join_manager.create_accept_handler())
+            .add(join_request)
+            .add(join_accept)
             .add(ForwardHandler::new(server.clone()))
             .add(GetKeyPackagesHandler {
                 key_package_store: self.store.key_packages.clone(),

@@ -1,8 +1,11 @@
-use std::time::Duration;
+use std::{
+    collections::HashMap,
+    sync::{Arc, Mutex},
+    time::Duration,
+};
 
-use anyhow::{Result, anyhow};
+use anyhow::Result;
 use async_trait::async_trait;
-use rand::RngExt;
 use svalin_pki::{
     CreateCredentialsError, DeriveKeyError, KeyPair, SignatureVerificationError,
     UnverifiedCertificate, UseAsRootError, get_current_timestamp,
@@ -13,7 +16,7 @@ use svalin_rpc::{
     rpc::{
         command::{
             dispatcher::{DispatcherError, TakeableCommandDispatcher},
-            handler::TakeableCommandHandler,
+            handler::CommandHandler,
         },
         peer::Peer,
         session::{Session, SessionReadError, SessionWriteError},
@@ -23,57 +26,73 @@ use svalin_rpc::{
         tls_transport::{TlsClientError, TlsServerError},
     },
 };
-use tokio::sync::oneshot;
+use tokio::{
+    io::{DuplexStream, copy_bidirectional},
+    sync::oneshot,
+};
 use tokio_util::sync::CancellationToken;
+use uuid::Uuid;
 
 use crate::agent::CreateMlsStoreError;
 
-use super::{AgentInitPayload, ServerJoinManager};
+use super::{AgentInitPayload, JoinCode, SessionCode};
 
 pub struct JoinRequestHandler {
-    manager: ServerJoinManager,
-}
-
-impl JoinRequestHandler {
-    pub(super) fn new(manager: ServerJoinManager) -> Self {
-        Self { manager }
-    }
-}
-
-fn create_join_code() -> String {
-    rand::rng().random_range(0..999999).to_string()
+    pub(super) pending: Arc<Mutex<HashMap<SessionCode, (Uuid, DuplexStream)>>>,
 }
 
 #[async_trait]
-impl TakeableCommandHandler for JoinRequestHandler {
+impl CommandHandler for JoinRequestHandler {
     type Request = ();
 
     fn key() -> String {
-        "join_request".to_string()
+        "join_request".into()
     }
 
     async fn handle(
         &self,
-        session: &mut Option<Session>,
+        session: &mut Session,
         _: Self::Request,
-        _: CancellationToken,
+        cancel: CancellationToken,
     ) -> Result<()> {
-        if let Some(mut session) = session.take() {
-            let mut join_code = create_join_code();
-            tracing::trace!("added session with join_code: {join_code:?}");
-            while let Err(sess) = self.manager.add_session(join_code, session).await {
-                session = sess;
-                tokio::time::sleep(Duration::from_secs(5)).await;
+        let (mut agent_pipe, client_pipe) = tokio::io::duplex(4096);
+        let reservation_id = Uuid::new_v4();
+        let code = {
+            let mut pending = self.pending.lock().unwrap();
+            anyhow::ensure!(pending.len() < 10_000, "all session codes are occupied");
 
-                join_code = create_join_code();
-
-                // todo: dont loop forever
+            let mut code = SessionCode::generate();
+            while pending.contains_key(&code) {
+                code.increment();
             }
+            pending.insert(code.clone(), (reservation_id, client_pipe));
+            code
+        };
 
+        let forward = async {
+            session.write_object(&code).await?;
+            copy_bidirectional(session.borrow_transport(), &mut agent_pipe).await?;
             Ok(())
-        } else {
-            Err(anyhow!("tried executing commandhandler with None"))
+        };
+        let result = tokio::select! {
+            _ = cancel.cancelled() => Ok(()),
+            _ = tokio::time::sleep(Duration::from_secs(5 * 60)) => {
+                Err(anyhow::anyhow!("agent enrollment timed out"))
+            }
+            result = forward => result,
+        };
+
+        {
+            let mut pending = self.pending.lock().unwrap();
+            // After acceptance, another agent may have reserved the same code.
+            if let Some((id, _)) = pending.get(&code) {
+                if *id == reservation_id {
+                    pending.remove(&code);
+                }
+            }
         }
+
+        result
     }
 }
 
@@ -135,7 +154,7 @@ pub enum RequestJoinError {
 
 pub struct RequestJoin {
     pub address: String,
-    pub join_codes_channel: oneshot::Sender<(String, String)>,
+    pub join_code_channel: oneshot::Sender<JoinCode>,
 }
 
 impl TakeableCommandDispatcher for RequestJoin {
@@ -158,23 +177,18 @@ impl TakeableCommandDispatcher for RequestJoin {
         session: &mut Option<Session>,
     ) -> Result<Self::Output, DispatcherError<RequestJoinError>> {
         if let Some(mut session) = session.take() {
-            let join_code: String = session
+            let session_code: SessionCode = session
                 .read_object()
                 .await
                 .map_err(RequestJoinError::JoinCodeReadError)?;
 
-            // tracing::trace!("received join code from server: {join_code}");
-            let confirm_code = svalin_pki::generate_short_code();
-            self.join_codes_channel
-                .send((join_code.clone(), confirm_code.clone()))
+            let join_code = JoinCode::generate(session_code);
+            self.join_code_channel
+                .send(join_code.clone())
                 .map_err(|_| RequestJoinError::ChannelSendError)?;
 
-            // tracing::trace!("waiting for client to confirm join code");
-
-            // tracing::trace!("generated confirm code: {confirm_code}");
-
             let (transport, _) = session.destructure();
-            let transport = AucPaceTransport::server(transport, confirm_code.into_bytes())
+            let transport = AucPaceTransport::server(transport, join_code.into_password())
                 .await
                 .map_err(RequestJoinError::AucPaceError)?;
             let mut session = Session::new(Box::new(transport), Peer::Anonymous);

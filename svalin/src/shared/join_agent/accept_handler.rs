@@ -1,3 +1,8 @@
+use std::{
+    collections::HashMap,
+    sync::{Arc, Mutex},
+};
+
 use crate::profile::trust_store_client::{TrustStoreClient, TrustStoreClientError};
 use async_trait::async_trait;
 use svalin_pki::{Certificate, ExportedPublicKey};
@@ -12,19 +17,14 @@ use svalin_rpc::{
     },
     transport::aucpace_transport::{AucPaceClientError, AucPaceTransport},
 };
-use tokio::{io::copy_bidirectional, select};
+use tokio::io::{DuplexStream, copy_bidirectional};
 use tokio_util::sync::CancellationToken;
+use uuid::Uuid;
 
-use super::ServerJoinManager;
+use super::{JoinCode, SessionCode};
 
 pub struct JoinAcceptHandler {
-    manager: ServerJoinManager,
-}
-
-impl JoinAcceptHandler {
-    pub(super) fn new(manager: ServerJoinManager) -> Self {
-        Self { manager }
-    }
+    pub(super) pending: Arc<Mutex<HashMap<SessionCode, (Uuid, DuplexStream)>>>,
 }
 
 #[async_trait]
@@ -41,37 +41,26 @@ impl CommandHandler for JoinAcceptHandler {
         _: Self::Request,
         cancel: CancellationToken,
     ) -> anyhow::Result<()> {
-        let join_code: String = session.read_object().await?;
-        tracing::trace!("looking for session with join_code: {join_code:?}");
+        let session_code: SessionCode = session.read_object().await?;
+        tracing::trace!("looking for session with session_code: {session_code:?}");
 
-        let agent_session = self.manager.get_session(&join_code);
+        let pending = self.pending.lock().unwrap().remove(&session_code);
+        let Some((_cleanup_uuid, mut client_pipe)) = pending else {
+            session.write_object(&Err::<(), ()>(())).await?;
+            return Ok(());
+        };
 
-        match agent_session {
-            Some(mut agent_session) => {
-                let answer: Result<(), ()> = Ok(());
-                session.write_object(&answer).await?;
+        let forward = async {
+            session.write_object(&Ok::<(), ()>(())).await?;
+            copy_bidirectional(session.borrow_transport(), &mut client_pipe).await?;
+            Ok(())
+        };
+        let result = tokio::select! {
+            _ = cancel.cancelled() => Ok(()),
+            result = forward => result,
+        };
 
-                // tracing::trace!("forwarding session to agent");
-
-                let transport1 = session.borrow_transport();
-                let transport2 = agent_session.borrow_transport();
-
-                select! {
-                        _ = cancel.cancelled() => {}
-                        result = copy_bidirectional(transport1,transport2) => {result?;}
-                }
-
-                // tracing::trace!("finished forwarding join accept session");
-
-                Ok(())
-            }
-            None => {
-                let answer: Result<(), ()> = Err(());
-                session.write_object(&answer).await?;
-
-                Ok(())
-            }
-        }
+        result
     }
 }
 
@@ -94,8 +83,7 @@ pub enum AcceptJoinError {
 }
 
 pub struct AcceptJoin {
-    pub join_code: String,
-    pub confirm_code: String,
+    pub join_code: JoinCode,
     pub client: TrustStoreClient,
 }
 
@@ -123,12 +111,12 @@ impl TakeableCommandDispatcher for AcceptJoin {
 
 impl AcceptJoin {
     async fn enroll(self, mut session: Session) -> Result<Certificate, AcceptJoinError> {
-        session.write_object(&self.join_code).await?;
+        session.write_object(self.join_code.session()).await?;
         let found: Result<(), ()> = session.read_object().await?;
         found.map_err(|()| AcceptJoinError::AgentNotFound)?;
 
         let (transport, _) = session.destructure();
-        let transport = AucPaceTransport::client(transport, self.confirm_code.into_bytes())
+        let transport = AucPaceTransport::client(transport, self.join_code.into_password())
             .await
             .map_err(|err| match err {
                 AucPaceClientError::WrongPassword => AcceptJoinError::ConfirmCodeMismatch,

@@ -388,7 +388,6 @@ async fn init_agent(address: String, profile: &str) -> anyhow::Result<()> {
 
     println!("Successfully requested to join server.");
     println!("Join-Code: {}", waiting_for_init.join_code());
-    println!("Confirm-Code: {}", waiting_for_init.confirm_code());
     waiting_for_init.wait_for_init(profile).await?;
     println!("initialisation complete!");
     Ok(())

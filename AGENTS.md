@@ -31,3 +31,8 @@ go-ahead before writing it.
 - Keep related functionality together and follow patterns in nearby code.
 - Avoid premature abstraction. Keep code concrete until a clear need for an
   abstraction emerges.
+
+## Project references
+
+- [Concepts and design notes](concepts/)
+- [Known security issues and intended fixes](concepts/security_issues.md)

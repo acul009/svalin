@@ -201,3 +201,13 @@ During [profile unlock and credential loading](../svalin/src/profile.rs), the cl
 ### Intended fix
 
 Check memory, iteration and parallelism limits and salt length before starting key derivation. Return an error for invalid or excessive parameters.
+
+## SEC-015: Anonymous enrollment requests can exhaust pending sessions
+
+**Status:** Open. Rate limiting is planned.
+
+The [join request handler](../svalin/src/shared/join_agent/request_handler.rs) accepts anonymous requests without rate limiting. The [join manager](../svalin/src/shared/join_agent.rs) keeps each unclaimed session for five minutes. Pending sessions consume server resources and can leave legitimate agents unable to enroll. The planned four-digit session codes allow at most 10,000 simultaneous reservations.
+
+### Intended fix
+
+Rate-limit anonymous enrollment requests before reserving a session. Return an error when all session codes are occupied instead of retrying indefinitely.

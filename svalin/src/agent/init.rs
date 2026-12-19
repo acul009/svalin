@@ -5,8 +5,8 @@ use tokio::sync::oneshot;
 use tokio_util::sync::CancellationToken;
 
 use crate::shared::commands::public_server_status::GetPutblicStatus;
-use crate::shared::join_agent::AgentInitPayload;
 use crate::shared::join_agent::request_handler::RequestJoin;
+use crate::shared::join_agent::{AgentInitPayload, JoinCode};
 
 pub async fn init(address: String, profile: &str) -> anyhow::Result<WaitingForInit> {
     if super::get_config(profile).await?.is_some() {
@@ -41,7 +41,7 @@ pub async fn init(address: String, profile: &str) -> anyhow::Result<WaitingForIn
         crate::shared::commands::public_server_status::PublicStatus::Ready => {
             // register agent with server first
 
-            let (join_codes_send, join_codes_recv) = tokio::sync::oneshot::channel();
+            let (join_code_send, join_code_recv) = tokio::sync::oneshot::channel();
 
             let (join_success_send, join_success_recv) =
                 tokio::sync::oneshot::channel::<AgentInitPayload>();
@@ -52,7 +52,7 @@ pub async fn init(address: String, profile: &str) -> anyhow::Result<WaitingForIn
                 match conn2
                     .dispatch(RequestJoin {
                         address,
-                        join_codes_channel: join_codes_send,
+                        join_code_channel: join_code_send,
                     })
                     .await
                 {
@@ -65,42 +65,28 @@ pub async fn init(address: String, profile: &str) -> anyhow::Result<WaitingForIn
                 }
             });
 
-            let (join_code, confirm_code) = join_codes_recv.await?;
+            let join_code = join_code_recv.await?;
 
-            Ok(WaitingForInit::new(
-                join_code,
-                confirm_code,
-                join_success_recv,
-            ))
+            Ok(WaitingForInit::new(join_code, join_success_recv))
         }
     }
 }
 
 pub struct WaitingForInit {
-    join_code: String,
-    confirm_code: String,
+    join_code: JoinCode,
     success_channel: oneshot::Receiver<AgentInitPayload>,
 }
 
 impl WaitingForInit {
-    fn new(
-        join_code: String,
-        confirm_code: String,
-        success_channel: oneshot::Receiver<AgentInitPayload>,
-    ) -> Self {
+    fn new(join_code: JoinCode, success_channel: oneshot::Receiver<AgentInitPayload>) -> Self {
         Self {
             join_code,
-            confirm_code,
             success_channel,
         }
     }
 
-    pub fn join_code(&self) -> &str {
+    pub fn join_code(&self) -> &JoinCode {
         &self.join_code
-    }
-
-    pub fn confirm_code(&self) -> &str {
-        &self.confirm_code
     }
 
     pub async fn wait_for_init(self, profile: &str) -> anyhow::Result<()> {
