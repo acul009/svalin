@@ -1,3 +1,5 @@
+use std::path::Path;
+
 use anyhow::{Context, anyhow};
 use svalin_rpc::rpc::{client::RpcClient, connection::Connection};
 use svalin_rpc::verifiers::skip_verify::SkipServerVerification;
@@ -9,7 +11,16 @@ use crate::shared::join_agent::request_handler::RequestJoin;
 use crate::shared::join_agent::{AgentInitPayload, JoinCode};
 
 pub async fn init(address: String, profile: &str) -> anyhow::Result<WaitingForInit> {
-    if super::get_config(profile).await?.is_some() {
+    init_internal(super::data_dir(profile)?.as_path(), address).await
+}
+
+#[cfg(feature = "testing")]
+pub async fn init_in_folder(folder: &Path, address: String) -> anyhow::Result<WaitingForInit> {
+    init_internal(folder, address).await
+}
+
+async fn init_internal(folder: &Path, address: String) -> anyhow::Result<WaitingForInit> {
+    if super::get_config(folder).await?.is_some() {
         return Err(anyhow!("Agent is already initialized"));
     }
 
@@ -90,9 +101,19 @@ impl WaitingForInit {
     }
 
     pub async fn wait_for_init(self, profile: &str) -> anyhow::Result<()> {
+        self.wait_for_init_internal(super::data_dir(profile)?.as_path())
+            .await
+    }
+
+    #[cfg(feature = "testing")]
+    pub async fn wait_for_init_in_folder(self, folder: &Path) -> anyhow::Result<()> {
+        self.wait_for_init_internal(folder).await
+    }
+
+    async fn wait_for_init_internal(self, folder: &Path) -> anyhow::Result<()> {
         let init_data = self.success_channel.await?;
 
-        super::init_with(init_data, profile)
+        super::init_with_internal(init_data, folder)
             .await
             .context("error saving init data")?;
 

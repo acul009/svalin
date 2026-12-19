@@ -1,4 +1,4 @@
-use std::{sync::Arc, time::Duration};
+use std::{path::Path, sync::Arc, time::Duration};
 
 use crate::shared::commands::subscribe_trust_store::SubscribeTrustStore;
 use crate::store::agent_store::AgentStore;
@@ -26,6 +26,8 @@ mod init;
 mod mls;
 
 pub use init::init;
+#[cfg(feature = "testing")]
+pub use init::init_in_folder;
 pub use mls::MlsAction;
 
 use crate::shared::commands::{
@@ -57,7 +59,8 @@ pub async fn run(cancel: CancellationToken, profile: &str) -> Result<()> {
 
     tracing::trace!("opening agent configuration");
 
-    let config = get_config(profile)
+    let folder = data_dir(profile)?;
+    let config = get_config(folder.as_path())
         .await
         .context("error loading config")?
         .ok_or_else(|| anyhow!("agent is not yet initialized"))?;
@@ -98,7 +101,7 @@ pub async fn run(cancel: CancellationToken, profile: &str) -> Result<()> {
 
     let tasks = TaskTracker::new();
 
-    let agent_store = open_agent_store(profile).await?;
+    let agent_store = open_agent_store(folder.as_path()).await?;
     let trust_store = agent_store.transaction_store().read_trust_store().await?;
     let trust_store_reader = trust_store.reader();
     update_trust_store(
@@ -258,6 +261,10 @@ async fn cleanup_on_start() -> anyhow::Result<()> {
 }
 
 pub async fn init_with(data: AgentInitPayload, profile: &str) -> Result<()> {
+    init_with_internal(data, data_dir(profile)?.as_path()).await
+}
+
+async fn init_with_internal(data: AgentInitPayload, folder: &Path) -> Result<()> {
     let key_source = KeySource::generate_builtin()?;
 
     let config = AgentConfig {
@@ -268,17 +275,17 @@ pub async fn init_with(data: AgentInitPayload, profile: &str) -> Result<()> {
         key_source,
     };
 
-    if get_config(profile).await?.is_some() {
+    if get_config(folder).await?.is_some() {
         return Err(anyhow!("Agent configuration already exists"));
     }
 
-    let store = open_agent_store(profile).await?;
+    let store = open_agent_store(folder).await?;
     store
         .transaction_store()
         .store_checkpoint(&data.trust_store)
         .await?;
 
-    save_config(&config, profile).await?;
+    save_config(&config, folder).await?;
 
     Ok(())
 }
@@ -291,12 +298,12 @@ pub fn temp_dir() -> Result<Location, LocationError> {
     Ok(Location::system_temp_dir()?.push("svalin-agent"))
 }
 
-fn config_path(profile: &str) -> Result<Location, LocationError> {
-    Ok(data_dir(profile)?.push("config.json"))
+fn config_path(folder: &Path) -> Location {
+    Location::new(folder).push("config.json")
 }
 
-async fn get_config(profile: &str) -> Result<Option<AgentConfig>> {
-    let location = config_path(profile)?;
+async fn get_config(folder: &Path) -> Result<Option<AgentConfig>> {
+    let location = config_path(folder);
     if tokio::fs::try_exists(&location).await? {
         let config = tokio::fs::read(&location).await?;
         Ok(Some(serde_json::from_slice(&config)?))
@@ -305,8 +312,8 @@ async fn get_config(profile: &str) -> Result<Option<AgentConfig>> {
     }
 }
 
-async fn open_agent_store(profile: &str) -> Result<AgentStore> {
-    let location = data_dir(profile)?
+async fn open_agent_store(folder: &Path) -> Result<AgentStore> {
+    let location = Location::new(folder)
         .push("agent-store.sqlite")
         .ensure_parent_exists()
         .await?;
@@ -330,8 +337,8 @@ async fn open_mls_store(
     Ok(SqliteStorageProvider::open(path).await?)
 }
 
-async fn save_config(config: &AgentConfig, profile: &str) -> Result<()> {
-    let location = config_path(profile)?.ensure_parent_exists().await?;
+async fn save_config(config: &AgentConfig, folder: &Path) -> Result<()> {
+    let location = config_path(folder).ensure_parent_exists().await?;
     let config = serde_json::to_vec_pretty(config)?;
     tokio::fs::write(&location, config).await?;
     Ok(())

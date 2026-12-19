@@ -1,9 +1,10 @@
 use std::sync::Arc;
 
 use async_trait::async_trait;
+use serde::{Deserialize, Serialize};
 use svalin_pki::{
     secure_chain::{CheckedBlock, UncheckedBlock},
-    trust_store::{Transaction, writer::TrustStoreWriter},
+    trust_store::{CheckBlockError, Transaction, writer::TrustStoreWriter},
 };
 use svalin_rpc::rpc::{
     command::{dispatcher::CommandDispatcher, handler::CommandHandler},
@@ -13,7 +14,25 @@ use tokio::sync::{Mutex, broadcast};
 use tokio_util::sync::CancellationToken;
 
 use super::subscribe_trust_store::CHECKPOINT_INTERVAL;
-use crate::store::trust_store_transaction_store::TrustStoreTransactionStore;
+use crate::store::trust_store_transaction_store::{
+    TransactionStoreError, TrustStoreTransactionStore,
+};
+
+#[derive(Debug, thiserror::Error, Serialize, Deserialize)]
+pub enum SubmitTrustStoreBlockError {
+    #[error("block sequence is too low")]
+    BlockSequence,
+    #[error("{0}")]
+    Generic(String),
+}
+
+#[derive(Debug, thiserror::Error)]
+enum SubmissionError {
+    #[error(transparent)]
+    Validation(#[from] CheckBlockError),
+    #[error(transparent)]
+    Storage(#[from] TransactionStoreError),
+}
 
 pub struct SubmitTrustStoreBlockHandler {
     updater: Mutex<Inner>,
@@ -61,7 +80,7 @@ impl CommandHandler for SubmitTrustStoreBlockHandler {
         request: Self::Request,
         _cancel: CancellationToken,
     ) -> anyhow::Result<()> {
-        let result: anyhow::Result<()> = async {
+        let result: Result<(), SubmissionError> = async {
             let mut inner = self.updater.lock().await;
             let block = inner.trust_store.check(request)?;
             inner.transaction_store.add(&block).await?;
@@ -83,9 +102,13 @@ impl CommandHandler for SubmitTrustStoreBlockHandler {
         }
         .await;
 
-        session
-            .write_object(&result.map_err(|err| err.to_string()))
-            .await?;
+        let response = result.map_err(|err| match err {
+            SubmissionError::Validation(CheckBlockError::SequenceTooLow) => {
+                SubmitTrustStoreBlockError::BlockSequence
+            }
+            other => SubmitTrustStoreBlockError::Generic(other.to_string()),
+        });
+        session.write_object(&response).await?;
         Ok(())
     }
 }
@@ -94,7 +117,7 @@ pub(crate) struct SubmitTrustStoreBlock(pub(crate) UncheckedBlock<Transaction>);
 
 impl CommandDispatcher for SubmitTrustStoreBlock {
     type Request = UncheckedBlock<Transaction>;
-    type Output = Result<(), String>;
+    type Output = Result<(), SubmitTrustStoreBlockError>;
     type Error = SessionReadError;
 
     fn key() -> String {

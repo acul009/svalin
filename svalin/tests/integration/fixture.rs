@@ -20,7 +20,7 @@ pub fn password() -> SecretSlice<u8> {
     r#"Pässwörd 🔐 東京 ' " \ !@#$%"#.as_bytes().to_vec().into()
 }
 
-static FIXTURE: OnceCell<Fixture> = OnceCell::const_new();
+static FIXTURE: OnceCell<Result<Fixture>> = OnceCell::const_new();
 
 pub struct Fixture {
     pub server: ServerFixture,
@@ -47,14 +47,21 @@ pub struct TestServer {
     dir: TempDir,
 }
 
-pub async fn fixture() -> Result<&'static Fixture> {
+pub async fn init_fixture() -> &'static Result<Fixture> {
     FIXTURE
-        .get_or_try_init(|| async {
+        .get_or_init(|| async {
             timeout(TIMEOUT, Fixture::capture())
                 .await
                 .context("initialization timed out")?
         })
         .await
+}
+
+pub async fn fixture() -> Result<&'static Fixture> {
+    init_fixture()
+        .await
+        .as_ref()
+        .map_err(|_| anyhow::anyhow!("blocked by init"))
 }
 
 impl Fixture {
@@ -99,6 +106,14 @@ impl Fixture {
             database: read_database(&profile_dir, "client-store.sqlite")?,
         };
         dir.close()?;
+        ensure!(
+            profile.metadata["username"] == USERNAME,
+            "unexpected initial username"
+        );
+        ensure!(
+            profile.metadata["name"] == "initial",
+            "unexpected initial profile name"
+        );
         Ok(Self {
             server,
             profile,

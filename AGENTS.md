@@ -8,6 +8,11 @@ or an API forces callers to handle impossible combinations. Briefly explain
 the consequence and suggest a simpler option if you see one. Leave any
 redesign to me unless I ask you to implement it.
 
+If implementing a request requires a workaround that circumvents an intended
+API or relies on incidental behavior, stop and explain the issue before
+proceeding. Let me decide whether to accept the workaround or address the
+underlying problem.
+
 Follow my instructions precisely. Implement only what I explicitly request,
 even if the result does not compile. Leave type mismatches, missing functions,
 and other compile errors unresolved when fixing them would exceed that scope.

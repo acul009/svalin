@@ -2,8 +2,8 @@ use std::time::Duration;
 
 use svalin_pki::{
     Certificate, CreateCertificateError, Credential, ExportedPublicKey,
-    secure_chain::BlockDigest,
-    trust_store::{CreateBlockError, reader::TrustStoreReader},
+    secure_chain::{BlockDigest, CheckedBlock},
+    trust_store::{CreateBlockError, Transaction, reader::TrustStoreReader},
 };
 use svalin_rpc::rpc::{
     connection::{Connection, ConnectionDispatchError, direct_connection::DirectConnection},
@@ -12,7 +12,10 @@ use svalin_rpc::rpc::{
 };
 use tokio::{sync::broadcast, time::timeout};
 
-use crate::shared::commands::submit_trust_store_block::SubmitTrustStoreBlock;
+use crate::shared::commands::submit_trust_store_block::{
+    SubmitTrustStoreBlock, SubmitTrustStoreBlockError,
+};
+use crate::util::exponential_backoff;
 
 #[derive(Debug, thiserror::Error)]
 pub enum TrustStoreClientError {
@@ -23,7 +26,7 @@ pub enum TrustStoreClientError {
     #[error("failed to submit trust store block: {0}")]
     Submit(#[from] ConnectionDispatchError<SessionReadError>),
     #[error("server rejected trust store block: {0}")]
-    Rejected(String),
+    Rejected(#[source] SubmitTrustStoreBlockError),
     #[error("failed to receive trust store confirmation: {0}")]
     Confirmation(#[from] broadcast::error::RecvError),
     #[error("timed out waiting for trust store confirmation")]
@@ -67,28 +70,52 @@ impl TrustStoreClient {
         let certificate = self
             .credential
             .create_agent_certificate_for_key(public_key)?;
-        self.add_certificate(certificate.clone()).await?;
+        self.submit(|| {
+            self.trust_store
+                .create_add_block(certificate.clone(), &self.credential)
+        })
+        .await?;
         Ok(certificate)
     }
 
-    async fn add_certificate(&self, certificate: Certificate) -> Result<(), TrustStoreClientError> {
-        let block = self
-            .trust_store
-            .create_add_block(certificate, &self.credential)?
-            .to_unchecked();
-        let expected = block.digest();
-        let mut updates = self.updates.resubscribe();
-        self.connection
-            .dispatch(SubmitTrustStoreBlock(block))
-            .await?
-            .map_err(TrustStoreClientError::Rejected)?;
+    async fn submit(
+        &self,
+        create_block: impl Fn() -> Result<CheckedBlock<Transaction>, CreateBlockError>,
+    ) -> Result<(), TrustStoreClientError> {
+        const MAX_RETRIES: u32 = 5;
+
+        let mut retries = 0;
+        let mut confirmation = None;
+        while retries <= MAX_RETRIES {
+            exponential_backoff(Duration::from_millis(100), retries).await;
+
+            let block = create_block()?.to_unchecked();
+            let digest = block.digest();
+            let updates = self.updates.resubscribe();
+
+            match self
+                .connection
+                .dispatch(SubmitTrustStoreBlock(block))
+                .await?
+            {
+                Ok(()) => {
+                    confirmation = Some((digest, updates));
+                    break;
+                }
+                Err(SubmitTrustStoreBlockError::BlockSequence) => retries += 1,
+                Err(err) => return Err(TrustStoreClientError::Rejected(err)),
+            }
+        }
+
+        let Some((digest, mut updates)) = confirmation else {
+            return Err(TrustStoreClientError::Rejected(
+                SubmitTrustStoreBlockError::BlockSequence,
+            ));
+        };
 
         timeout(Duration::from_secs(30), async {
-            loop {
-                if updates.recv().await? == expected {
-                    return Ok(());
-                }
-            }
+            while updates.recv().await? != digest {}
+            Ok(())
         })
         .await?
     }
